@@ -1,5 +1,9 @@
 # TrafficBar
 
+## Git 提交
+
+commit message（subject）不要以句号 `.` 结尾。若已推送的提交违反此规则，应改写历史后 `git push --force-with-lease`（需用户明确授权 force）。
+
 ## Agent Skills
 
 仓库级 skills 统一放在 `docs/skills/`（每个 skill 一个子目录，内含 `SKILL.md`）。需要某项工作流时先读对应 `SKILL.md` 并按其执行；新增 skill 也写到该目录，不要放到 `.cursor/skills/`。
