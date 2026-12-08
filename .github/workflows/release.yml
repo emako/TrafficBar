@@ -22,6 +22,20 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Verify tag matches Cargo.toml
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        run: |
+          $toml = Get-Content -LiteralPath Cargo.toml -Raw
+          if ($toml -notmatch '(?m)^version\s*=\s*"([^"]+)"') {
+            throw "Cannot read version from Cargo.toml"
+          }
+          $cargo = $Matches[1]
+          $tag = $env:GITHUB_REF_NAME
+          if ($tag -ne $cargo) {
+            throw "Tag '$tag' does not match Cargo.toml version '$cargo'"
+          }
+
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
         with:
