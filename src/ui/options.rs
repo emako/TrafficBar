@@ -2038,7 +2038,7 @@ impl OptionsView {
             hardware_filter(&self.draft.general),
         ));
         let me = cx.entity().downgrade();
-        window.open_dialog(cx, move |dialog, _, cx| {
+        window.open_dialog(cx, move |dialog, window, cx| {
             let Some(view) = me.upgrade() else {
                 return dialog;
             };
@@ -2057,7 +2057,11 @@ impl OptionsView {
             dialog
                 .title(tr("TXT_TITLE_SELECT_ORDER_DIALOG"))
                 .w(px(440.))
-                .child(model.render("opt-order", update, cx))
+                .child(
+                    model
+                        .render("opt-order", update, cx)
+                        .h((window.viewport_size().height * 0.6).min(px(360.))),
+                )
                 .confirm()
                 .on_ok(move |_, w, cx| {
                     Self::update(&me_ok, w, cx, |s, _, _| {

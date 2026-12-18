@@ -1,8 +1,8 @@
 //! Display settings (`CSetItemOrderDlg`): which items the taskbar window shows and in what order.
 
 use gpui::{
-    AnyElement, App, Context, InteractiveElement, IntoElement, ParentElement, Render,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, size,
+    App, Context, Div, InteractiveElement, IntoElement, ParentElement, Render,
+    StatefulInteractiveElement, Styled, Window, prelude::FluentBuilder, px, size,
 };
 use gpui_component::{ActiveTheme, h_flex, scroll::ScrollableElement, v_flex};
 
@@ -121,12 +121,14 @@ impl ItemOrderModel {
         id_prefix: &str,
         update: impl Fn(&mut Window, &mut App, &dyn Fn(&mut ItemOrderModel)) + Clone + 'static,
         cx: &App,
-    ) -> AnyElement {
+    ) -> Div {
         let elevated = crate::win::is_elevated();
         let list = v_flex()
             .id(gpui::ElementId::Name(format!("{id_prefix}-list").into()))
             .flex_1()
-            .min_h(px(240.))
+            .min_w_0()
+            .min_h_0()
+            .h_full()
             .border_1()
             .border_color(cx.theme().border)
             .rounded(cx.theme().radius)
@@ -137,6 +139,7 @@ impl ItemOrderModel {
                 let selected = self.selected == Some(i);
                 h_flex()
                     .id(gpui::ElementId::Name(format!("{id_prefix}-row-{i}").into()))
+                    .flex_shrink_0()
                     .px_2()
                     .py_1()
                     .gap_2()
@@ -163,11 +166,13 @@ impl ItemOrderModel {
         h_flex()
             .gap_3()
             .items_start()
+            // The parent sets the available height so only the checklist scrolls.
             .child(list)
             .child(
                 v_flex()
                     .gap_2()
                     .w(px(110.))
+                    .flex_shrink_0()
                     .child(button(
                         format!("{id_prefix}-up"),
                         tr_plain("TXT_MOVE_UP_BUTTON"),
@@ -187,7 +192,6 @@ impl ItemOrderModel {
                         move |w, cx| u3(w, cx, &|m| m.restore_default()),
                     )),
             )
-            .into_any_element()
     }
 }
 
@@ -219,12 +223,7 @@ impl Render for DisplaySettingsView {
         let ok_view = cx.entity().downgrade();
         v_flex()
             .size_full()
-            .child(
-                div()
-                    .flex_1()
-                    .p_4()
-                    .child(self.model.render("ds", update, cx)),
-            )
+            .child(self.model.render("ds", update, cx).flex_1().min_h_0().p_4())
             .child(footer(
                 vec![
                     primary_button("ds-ok", tr("TXT_OK"), move |window, cx| {
