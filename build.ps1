@@ -18,6 +18,19 @@ $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
 Set-Location -LiteralPath $PSScriptRoot
 
+# Some shells do not inherit the PATH entry added by rustup.
+$cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME ".cargo" }
+$cargoBin = Join-Path $cargoHome "bin"
+foreach ($tool in "rustc.exe", "cargo.exe") {
+    if (Get-Command $tool -CommandType Application -ErrorAction SilentlyContinue) {
+        continue
+    }
+    if (-not (Test-Path -LiteralPath (Join-Path $cargoBin $tool) -PathType Leaf)) {
+        throw "$tool was not found on PATH or in '$cargoBin'. Install Rust with rustup or add its bin directory to PATH."
+    }
+    $env:Path = "$env:Path;$cargoBin"
+}
+
 function Get-HostRustTarget {
     $raw = & rustc -vV 2>$null
     if ($LASTEXITCODE -ne 0) {
@@ -103,8 +116,9 @@ function Test-ClAvailable {
     $null -ne (Get-Command cl.exe -ErrorAction SilentlyContinue)
 }
 
+$hostTarget = Get-HostRustTarget
 if ([string]::IsNullOrWhiteSpace($Target)) {
-    $Target = Get-HostRustTarget
+    $Target = $hostTarget
 }
 
 $supported = @(
@@ -115,7 +129,6 @@ if ($Target -notin $supported) {
     throw "Unsupported -Target '$Target'. Use: $($supported -join ', ')"
 }
 
-$hostTarget = Get-HostRustTarget
 $useExplicitTarget = $Target -ne $hostTarget
 if ($useExplicitTarget) {
     $releaseDir = Join-Path $PSScriptRoot "target\$Target\release"
