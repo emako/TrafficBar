@@ -8,8 +8,12 @@ use std::sync::{Arc, Mutex};
 
 use futures::channel::mpsc::UnboundedSender;
 use velopack::{UpdateInfo, UpdateManager};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Power::{
+    HPOWERNOTIFY, RegisterPowerSettingNotification, UnregisterPowerSettingNotification,
+};
+use windows::Win32::System::SystemServices::GUID_SESSION_DISPLAY_STATUS;
 use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, w};
@@ -51,7 +55,7 @@ pub enum UiCommand {
     OpenIconSelect,
     NotifyIconChanged,
     CheckUpdate { silent: bool },
-    ShowTooltip { x: i32, y: i32 },
+    ShowTooltip,
     HideTooltip,
     Refresh,
     ThemeChanged,
@@ -80,6 +84,7 @@ thread_local! {
 
 #[derive(Default)]
 struct Ticks {
+    display_notification: Option<HPOWERNOTIFY>,
     taskbar: u64,
     main: u64,
     insert_retry: u32,
@@ -276,6 +281,12 @@ pub fn start(ui_tx: UnboundedSender<UiCommand>) {
     after_taskbar_opened();
 
     unsafe {
+        let notification = RegisterPowerSettingNotification(
+            HANDLE(hwnd.0),
+            &GUID_SESSION_DISPLAY_STATUS,
+            DEVICE_NOTIFY_WINDOW_HANDLE,
+        );
+        TICKS.with(|t| t.borrow_mut().display_notification = notification.ok());
         SetTimer(Some(hwnd), TIMER_TASKBAR, 100, None);
         SetTimer(Some(hwnd), TIMER_MAIN, 1000, None);
     }
@@ -406,9 +417,22 @@ unsafe extern "system" fn main_wndproc(
             check_theme();
             LRESULT(0)
         }
+        WM_DISPLAYCHANGE => {
+            taskbar::reset_hover();
+            LRESULT(0)
+        }
         WM_POWERBROADCAST => {
-            const PBT_APMRESUMEAUTOMATIC: usize = 0x12;
-            if wparam.0 == PBT_APMRESUMEAUTOMATIC {
+            let event = wparam.0 as u32;
+            if matches!(
+                event,
+                PBT_POWERSETTINGCHANGE
+                    | PBT_APMSUSPEND
+                    | PBT_APMRESUMEAUTOMATIC
+                    | PBT_APMRESUMESUSPEND
+            ) {
+                taskbar::reset_hover();
+            }
+            if event == PBT_APMRESUMEAUTOMATIC {
                 state::with(|s| {
                     if let Some(m) = &s.monitor {
                         m.send(MonitorCmd::Refresh);
@@ -458,6 +482,8 @@ pub fn reopen_taskbar() {
 }
 
 fn on_taskbar_timer() {
+    // WM_MOUSELEAVE can be lost when the input desktop or display changes.
+    taskbar::check_hover();
     let tick = TICKS.with(|t| {
         let mut t = t.borrow_mut();
         t.taskbar += 1;
@@ -898,6 +924,9 @@ fn shutdown() {
     }
     taskbar::close();
     unsafe {
+        if let Some(handle) = TICKS.with(|t| t.borrow_mut().display_notification.take()) {
+            let _ = UnregisterPowerSettingNotification(handle);
+        }
         let _ = KillTimer(Some(main_hwnd()), TIMER_HIDE_NOTIFY);
     }
     tray::destroy();

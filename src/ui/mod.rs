@@ -135,7 +135,7 @@ fn handle(cmd: UiCommand, cx: &mut App) {
             cx.refresh_windows();
         }
         UiCommand::CheckUpdate { silent } => update::check(silent, cx),
-        UiCommand::ShowTooltip { x, y } => tooltip::show(x, y, cx),
+        UiCommand::ShowTooltip => tooltip::show(cx),
         UiCommand::HideTooltip => tooltip::hide(),
         UiCommand::Refresh => {
             tooltip::refresh(cx);

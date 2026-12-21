@@ -802,29 +802,46 @@ fn lparam_point(lparam: LPARAM) -> (i32, i32) {
     (x, y)
 }
 
+pub fn reset_hover() {
+    with(|t| t.tracking = false);
+    crate::app::send_ui(crate::app::UiCommand::HideTooltip);
+}
+
+/// Reconcile active mouse tracking with the actual window under the cursor.
+pub fn check_hover() -> Option<POINT> {
+    let hwnd = with(|t| t.tracking.then_some(t.hwnd))??;
+    let mut pt = POINT::default();
+    unsafe {
+        if GetCursorPos(&mut pt).is_ok() {
+            let hit = WindowFromPoint(pt);
+            if hit == hwnd || IsChild(hwnd, hit).as_bool() {
+                return Some(pt);
+            }
+        }
+    }
+    reset_hover();
+    None
+}
+
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_MOUSEMOVE => {
-            let need_track = with(|t| {
-                let r = !t.tracking;
-                t.tracking = true;
-                r
-            })
-            .unwrap_or(false);
-            if need_track {
+            if with(|t| !t.tracking).unwrap_or(false) {
                 let mut tme = TRACKMOUSEEVENT {
                     cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
                     dwFlags: TME_HOVER | TME_LEAVE,
                     hwndTrack: hwnd,
                     dwHoverTime: HOVER_TIME_MS,
                 };
-                unsafe {
-                    let _ = TrackMouseEvent(&mut tme);
-                }
+                let tracking = unsafe { TrackMouseEvent(&mut tme).is_ok() };
+                with(|t| t.tracking = tracking);
             }
             LRESULT(0)
         }
         WM_MOUSEHOVER => {
+            if !with(|t| t.tracking && !t.menu_popped).unwrap_or(false) {
+                return LRESULT(0);
+            }
             // Hover cancels TrackMouseEvent. Re-arm leave immediately so the tip
             // still closes when the cursor leaves (mouse may not move again first).
             let mut tme = TRACKMOUSEEVENT {
@@ -836,20 +853,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             unsafe {
                 let _ = TrackMouseEvent(&mut tme);
             }
-            let popped = with(|t| t.menu_popped).unwrap_or(false);
             let show = state::try_with(|s| s.settings.taskbar.show_tool_tip).unwrap_or(false);
-            if show && !popped {
-                let mut pt = POINT::default();
-                unsafe {
-                    let _ = GetCursorPos(&mut pt);
-                }
-                crate::app::send_ui(crate::app::UiCommand::ShowTooltip { x: pt.x, y: pt.y });
+            if show {
+                crate::app::send_ui(crate::app::UiCommand::ShowTooltip);
             }
             LRESULT(0)
         }
         WM_MOUSELEAVE => {
-            with(|t| t.tracking = false);
-            crate::app::send_ui(crate::app::UiCommand::HideTooltip);
+            reset_hover();
             LRESULT(0)
         }
         WM_LBUTTONUP => {
@@ -962,6 +973,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             LRESULT(0)
         }
         WM_DESTROY => {
+            reset_hover();
             TASKBAR.with(|t| {
                 if let Ok(mut t) = t.try_borrow_mut() {
                     if let Some(t) = t.as_mut() {
