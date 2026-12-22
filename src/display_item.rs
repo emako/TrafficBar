@@ -18,9 +18,10 @@ pub enum DisplayItem {
     TotalSpeed = 10,
     CpuFreq = 11,
     TodayTraffic = 12,
+    DiskSpace = 13,
 }
 
-pub const ALL_BUILTIN: [DisplayItem; 13] = [
+pub const ALL_BUILTIN: [DisplayItem; 14] = [
     DisplayItem::Up,
     DisplayItem::Down,
     DisplayItem::Cpu,
@@ -34,6 +35,7 @@ pub const ALL_BUILTIN: [DisplayItem; 13] = [
     DisplayItem::TotalSpeed,
     DisplayItem::CpuFreq,
     DisplayItem::TodayTraffic,
+    DisplayItem::DiskSpace,
 ];
 
 impl DisplayItem {
@@ -82,14 +84,16 @@ impl DisplayItem {
             DisplayItem::HddTemp => "IDS_HDD_TEMPERATURE",
             DisplayItem::MainBoardTemp => "IDS_MAINBOARD_TEMPERATURE",
             DisplayItem::HddUsage => "IDS_HDD_USAGE",
+            DisplayItem::DiskSpace => "IDS_DISK_SPACE",
             DisplayItem::CpuFreq => "IDS_CPU_FREQ",
             DisplayItem::TodayTraffic => "IDS_TRAFFIC_USED",
         })
     }
 
     /// Default label text of the taskbar window (`CommonDisplayItem::DefaultString(false)`).
-    pub fn default_label(self) -> String {
+    pub fn default_label(self, disk_drive: char) -> String {
         match self {
+            DisplayItem::DiskSpace => format!("{disk_drive}: "),
             DisplayItem::Up => "↑: ".into(),
             DisplayItem::Down => "↓: ".into(),
             DisplayItem::TotalSpeed => "↑↓: ".into(),
@@ -115,6 +119,7 @@ impl DisplayItem {
             DisplayItem::HddTemp => "hdd_temp_string",
             DisplayItem::MainBoardTemp => "main_board_temp_string",
             DisplayItem::HddUsage => "hdd_string",
+            DisplayItem::DiskSpace => "disk_space_string",
             DisplayItem::TotalSpeed => "total_speed_string",
             DisplayItem::CpuFreq => "cpu_freq_string",
             DisplayItem::TodayTraffic => "today_traffic_string",
@@ -143,6 +148,8 @@ pub enum ItemKey {
 pub struct DisplayItemSet(pub u32);
 
 impl DisplayItemSet {
+    const MASK: u32 = (1 << ALL_BUILTIN.len()) - 1;
+
     pub fn contains(&self, item: DisplayItem) -> bool {
         self.0 & (1 << item as u32) != 0
     }
@@ -154,13 +161,13 @@ impl DisplayItemSet {
         }
     }
     pub fn is_empty(&self) -> bool {
-        self.0 & 0x1FFF == 0
+        self.0 & Self::MASK == 0
     }
     pub fn from_int(v: i32) -> Self {
-        DisplayItemSet(v as u32 & 0x1FFF)
+        DisplayItemSet(v as u32 & Self::MASK)
     }
     pub fn to_int(&self) -> i32 {
-        (self.0 & 0x1FFF) as i32
+        (self.0 & Self::MASK) as i32
     }
 }
 
@@ -181,12 +188,19 @@ pub struct ItemOrder {
 }
 
 impl ItemOrder {
-    pub fn from_string(s: &str, item_count: usize) -> Self {
+    pub fn from_string(s: &str, item_count: usize, saved_builtins: usize) -> Self {
         let mut o = ItemOrder {
             order: s
                 .split(',')
                 .filter(|p| !p.trim().is_empty())
                 .map(|p| crate::config::ini::atoi(p))
+                .map(|i| {
+                    if i >= saved_builtins as i32 {
+                        i.saturating_add((ALL_BUILTIN.len() - saved_builtins) as i32)
+                    } else {
+                        i
+                    }
+                })
                 .collect(),
         };
         o.normalize(item_count);

@@ -60,18 +60,18 @@ impl SpeedUnit {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum MemoryDisplay {
+pub enum CapacityDisplay {
     UsagePercentage = 0,
-    MemoryUsed = 1,
-    MemoryAvailable = 2,
+    Used = 1,
+    Available = 2,
 }
 
-impl MemoryDisplay {
+impl CapacityDisplay {
     pub fn from_i32(v: i32) -> Self {
         match v {
-            1 => MemoryDisplay::MemoryUsed,
-            2 => MemoryDisplay::MemoryAvailable,
-            _ => MemoryDisplay::UsagePercentage,
+            1 => CapacityDisplay::Used,
+            2 => CapacityDisplay::Available,
+            _ => CapacityDisplay::UsagePercentage,
         }
     }
 }
@@ -160,7 +160,9 @@ pub struct TaskbarSettings {
     pub speed_short_mode: bool,
     pub separate_value_unit_with_space: bool,
     pub show_tool_tip: bool,
-    pub memory_display: MemoryDisplay,
+    pub memory_display: CapacityDisplay,
+    pub disk_drive: char,
+    pub disk_space_display: CapacityDisplay,
     pub unit_byte: bool,
     pub speed_unit: SpeedUnit,
     pub hide_unit: bool,
@@ -264,6 +266,15 @@ impl TaskbarSettings {
 
     pub fn label(&self, key: &ItemKey) -> String {
         self.disp_str.get(key).cloned().unwrap_or_default()
+    }
+
+    pub fn set_disk_drive(&mut self, drive: char) {
+        let item = DisplayItem::DiskSpace;
+        let key = ItemKey::Builtin(item);
+        if self.label(&key) == item.default_label(self.disk_drive) {
+            self.disp_str.insert(key, item.default_label(drive));
+        }
+        self.disk_drive = drive;
     }
 
     pub fn is_item_displayed(&self, key: &ItemKey) -> bool {
@@ -510,6 +521,13 @@ pub fn read_always_run_as_admin(config_dir: &std::path::Path) -> bool {
     ini.get_bool("general", "always_run_as_admin", false)
 }
 
+// Plugin positions follow the built-ins in both item_order and the color lists.
+// Configs predating disk space had 13 built-ins and no count field.
+fn saved_builtin_count(ini: &Ini) -> usize {
+    ini.get_int("task_bar", "builtin_count", 13)
+        .clamp(13, ALL_BUILTIN.len() as i32) as usize
+}
+
 fn load_colors(
     ini: &Ini,
     section: &str,
@@ -518,12 +536,20 @@ fn load_colors(
     default_str: &str,
 ) -> HashMap<ItemKey, ItemColor> {
     let raw = ini.get_string(section, key, default_str);
-    let parts: Vec<u32> = raw
+    let mut parts: Vec<u32> = raw
         .split(',')
         .filter(|s| !s.trim().is_empty())
         .map(|s| ini::atoi64(s) as u32)
         .collect();
     let default_color = ini::atoi64(default_str) as u32;
+    let saved = saved_builtin_count(ini);
+    if saved < ALL_BUILTIN.len() && parts.len() > saved * 2 {
+        let missing = (ALL_BUILTIN.len() - saved) * 2;
+        parts.splice(
+            saved * 2..saved * 2,
+            std::iter::repeat_n(default_color, missing),
+        );
+    }
     let mut map = HashMap::new();
     for (i, item) in all.iter().enumerate() {
         let label = parts.get(i * 2).copied().unwrap_or(default_color);
@@ -713,11 +739,19 @@ impl Settings {
             strike_out: style_bits & 8 != 0,
         };
 
+        let disk_drive = ini
+            .get_string("task_bar", "disk_drive", "")
+            .chars()
+            .next()
+            .filter(char::is_ascii_alphabetic)
+            .or_else(|| system_dir.to_string_lossy().chars().next())
+            .unwrap_or('C')
+            .to_ascii_uppercase();
         let mut disp_str = HashMap::new();
         for d in ALL_BUILTIN {
             disp_str.insert(
                 ItemKey::Builtin(d),
-                ini.get_string("task_bar", d.ini_key(), &d.default_label()),
+                ini.get_string("task_bar", d.ini_key(), &d.default_label(disk_drive)),
             );
         }
         for (id, label) in plugin_items {
@@ -742,7 +776,13 @@ impl Settings {
                 true,
             ),
             show_tool_tip: ini.get_bool("task_bar", "show_tool_tip", true),
-            memory_display: MemoryDisplay::from_i32(ini.get_int("task_bar", "memory_display", 0)),
+            memory_display: CapacityDisplay::from_i32(ini.get_int("task_bar", "memory_display", 0)),
+            disk_drive,
+            disk_space_display: CapacityDisplay::from_i32(ini.get_int(
+                "task_bar",
+                "disk_space_display",
+                0,
+            )),
             unit_byte: ini.get_bool("task_bar", "unit_byte", true),
             speed_unit: SpeedUnit::from_i32(ini.get_int("task_bar", "task_bar_speed_unit", 0)),
             hide_unit: ini.get_bool("task_bar", "task_bar_hide_unit", false),
@@ -769,6 +809,7 @@ impl Settings {
             item_order: ItemOrder::from_string(
                 &ini.get_string("task_bar", "item_order", ""),
                 all.len(),
+                saved_builtin_count(&ini),
             ),
             display_item,
             plugin_display_item: ini
@@ -1026,6 +1067,12 @@ impl Settings {
         ini.set_bool("task_bar", "show_tool_tip", t.show_tool_tip);
         ini.set_int("task_bar", "digits_number", t.digits_number);
         ini.set_int("task_bar", "memory_display", t.memory_display as i32);
+        ini.set_string("task_bar", "disk_drive", &t.disk_drive.to_string());
+        ini.set_int(
+            "task_bar",
+            "disk_space_display",
+            t.disk_space_display as i32,
+        );
         ini.set_int(
             "task_bar",
             "double_click_action",
@@ -1060,6 +1107,7 @@ impl Settings {
         );
         ini.set_int("task_bar", "dark_default_style", t.dark_default_style);
         ini.set_int("task_bar", "light_default_style", t.light_default_style);
+        ini.set_int("task_bar", "builtin_count", ALL_BUILTIN.len() as i32);
         ini.set_string("task_bar", "item_order", &t.item_order.to_string());
         ini.set_string(
             "task_bar",
@@ -1338,4 +1386,96 @@ pub fn hsl_to_rgb(h: f64, s: f64, l: f64) -> u32 {
         (g * 255.0).round() as u8,
         (b * 255.0).round() as u8,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::format::item_value_text;
+    use crate::monitor::{Snapshot, disk_space::DiskSpace};
+
+    fn runtime() -> Runtime {
+        Runtime {
+            light_theme: false,
+            win11_taskbar: true,
+            version: win::WinVersion::default(),
+            theme_color: 0,
+            elevated: false,
+            web_experience_detected: false,
+        }
+    }
+
+    #[test]
+    fn disk_space_modes_follow_the_selected_drive() {
+        let dir = std::env::temp_dir().join(format!("TrafficBar-defaults-{}", std::process::id()));
+        let mut t = Settings::load(dir, false, &[], &runtime()).taskbar;
+        let item = DisplayItem::DiskSpace;
+        let key = ItemKey::Builtin(item);
+        assert!(!t.is_item_displayed(&key));
+        assert!(!item.requires_admin());
+        let snap = Snapshot {
+            volumes: vec![DiskSpace {
+                drive: 'D',
+                total: 1 << 40,
+                free: 1 << 38,
+            }],
+            ..Default::default()
+        };
+        t.set_disk_drive('D');
+        assert_eq!(t.label(&key), "D: ");
+        assert_eq!(item_value_text(item, &snap, &t), "75 %");
+        t.hide_percent = true;
+        assert_eq!(item_value_text(item, &snap, &t), "75");
+        t.disk_space_display = CapacityDisplay::Used;
+        assert_eq!(item_value_text(item, &snap, &t), "768.00 GB");
+        t.disk_space_display = CapacityDisplay::Available;
+        t.separate_value_unit_with_space = false;
+        assert_eq!(item_value_text(item, &snap, &t), "256.00GB");
+        t.disp_str.insert(key.clone(), "SSD ".into());
+        t.set_disk_drive('E');
+        assert_eq!(t.label(&key), "SSD ");
+        assert_eq!(item_value_text(item, &snap, &t), "--");
+    }
+
+    #[test]
+    fn adding_disk_space_preserves_plugin_positions_and_colors_across_saves() {
+        let dir = std::env::temp_dir().join(format!("TrafficBar-migrate-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("config.ini");
+        let colors = "1,2,".repeat(13) + "31,32,";
+        std::fs::write(
+            &path,
+            format!(
+                "[task_bar]\nitem_order=13,2,0\ntask_bar_text_color={colors}\n\
+                 [taskbar_default_style]\ndefault1_text_color={colors}\n"
+            ),
+        )
+        .unwrap();
+        let plugins = [("plugin".into(), "Label".into())];
+        let plugin = ItemKey::Plugin("plugin".into());
+        let ids = ["plugin".into()];
+        let all = all_items(&ids);
+        let mut settings = Settings::load(dir.clone(), false, &plugins, &runtime());
+        let t = &mut settings.taskbar;
+        assert_eq!(t.item_order.ordered(&all)[0], plugin);
+        assert_eq!(t.text_colors[&plugin].label, 31);
+        assert_eq!(settings.styles[0].text_colors[&plugin].value, 32);
+        t.display_item = DisplayItemSet::default();
+        t.display_item.set(DisplayItem::DiskSpace, true);
+        t.set_disk_drive('Z');
+        t.disk_space_display = CapacityDisplay::Available;
+        assert!(settings.save(&ids));
+        let loaded = Settings::load(dir.clone(), false, &plugins, &runtime());
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+        assert_eq!(loaded.taskbar.item_order, settings.taskbar.item_order);
+        assert_eq!(loaded.taskbar.text_colors[&plugin].value, 32);
+        assert_eq!(loaded.taskbar.disk_drive, 'Z');
+        assert_eq!(
+            loaded.taskbar.disk_space_display,
+            CapacityDisplay::Available
+        );
+        assert!(loaded.taskbar.display_item.contains(DisplayItem::DiskSpace));
+        assert!(!loaded.taskbar.display_item.is_empty());
+    }
 }

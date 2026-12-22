@@ -1,3 +1,4 @@
+pub mod disk_space;
 pub mod hardware;
 pub mod history;
 pub mod net;
@@ -10,6 +11,7 @@ use std::time::{Duration, Instant};
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 
 use crate::plugin::PluginHost;
+use disk_space::DiskSpace;
 use hardware::{HardwareFlags, HardwareMonitor, HardwareState};
 use history::HistoryTraffic;
 use net::Connection;
@@ -24,6 +26,7 @@ pub struct Snapshot {
     pub total_memory_kb: u64,
     pub gpu_usage: i32,
     pub hdd_usage: i32,
+    pub volumes: Vec<DiskSpace>,
     pub cpu_freq: f32,
     pub cpu_temperature: f32,
     pub gpu_temperature: f32,
@@ -31,6 +34,12 @@ pub struct Snapshot {
     pub main_board_temperature: f32,
     pub today_up_traffic: u64,
     pub today_down_traffic: u64,
+}
+
+impl Snapshot {
+    pub fn disk_space(&self, drive: char) -> Option<DiskSpace> {
+        self.volumes.iter().find(|v| v.drive == drive).copied()
+    }
 }
 
 impl Default for Snapshot {
@@ -44,6 +53,7 @@ impl Default for Snapshot {
             total_memory_kb: 0,
             gpu_usage: -1,
             hdd_usage: -1,
+            volumes: Vec::new(),
             cpu_freq: -1.0,
             cpu_temperature: -1.0,
             gpu_temperature: -1.0,
@@ -156,6 +166,7 @@ struct Monitor {
     cpu: pdh::CpuUsage,
     gpu: pdh::GpuUsage,
     disk: pdh::DiskUsage,
+    volumes: Vec<DiskSpace>,
     freq: pdh::CpuFreq,
     hw: HardwareMonitor,
     plugins: Arc<PluginHost>,
@@ -192,6 +203,7 @@ impl Monitor {
             cpu: pdh::CpuUsage::new(),
             gpu: pdh::GpuUsage::new(),
             disk: pdh::DiskUsage::new(),
+            volumes: Vec::new(),
             freq: pdh::CpuFreq::new(),
             hw: HardwareMonitor::new(),
             plugins,
@@ -444,6 +456,10 @@ impl Monitor {
             )
         };
 
+        if self.tick % self.timer_count(5) == 0 {
+            self.volumes = disk_space::sample();
+        }
+
         let mut snap = Snapshot {
             in_speed,
             out_speed,
@@ -453,6 +469,7 @@ impl Monitor {
             total_memory_kb: total_kb,
             gpu_usage,
             hdd_usage,
+            volumes: self.volumes.clone(),
             cpu_freq,
             today_up_traffic: self.today_up,
             today_down_traffic: self.today_down,

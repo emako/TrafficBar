@@ -1,6 +1,6 @@
 //! Text formatting identical to the helpers in the original `Common.cpp` / `DisplayItem.cpp`.
 
-use crate::config::{MemoryDisplay, SpeedUnit, TaskbarSettings};
+use crate::config::{CapacityDisplay, SpeedUnit, TaskbarSettings};
 use crate::display_item::DisplayItem;
 use crate::monitor::Snapshot;
 
@@ -163,18 +163,32 @@ pub fn item_value_text(item: DisplayItem, snap: &Snapshot, cfg: &TaskbarSettings
         }
         DisplayItem::Cpu => usage_to_string(snap.cpu_usage, cfg),
         DisplayItem::Memory => match cfg.memory_display {
-            MemoryDisplay::MemoryUsed => data_size_to_string(
+            CapacityDisplay::Used => data_size_to_string(
                 snap.used_memory_kb * 1024,
                 cfg.separate_value_unit_with_space,
             ),
-            MemoryDisplay::MemoryAvailable => data_size_to_string(
+            CapacityDisplay::Available => data_size_to_string(
                 snap.total_memory_kb.saturating_sub(snap.used_memory_kb) * 1024,
                 cfg.separate_value_unit_with_space,
             ),
-            MemoryDisplay::UsagePercentage => usage_to_string(snap.memory_usage, cfg),
+            CapacityDisplay::UsagePercentage => usage_to_string(snap.memory_usage, cfg),
         },
         DisplayItem::GpuUsage => usage_to_string(snap.gpu_usage, cfg),
         DisplayItem::HddUsage => usage_to_string(snap.hdd_usage, cfg),
+        DisplayItem::DiskSpace => {
+            let Some(space) = snap.disk_space(cfg.disk_drive) else {
+                return "--".into();
+            };
+            match cfg.disk_space_display {
+                CapacityDisplay::UsagePercentage => usage_to_string(space.usage(), cfg),
+                CapacityDisplay::Used => {
+                    data_size_to_string(space.used(), cfg.separate_value_unit_with_space)
+                }
+                CapacityDisplay::Available => {
+                    data_size_to_string(space.free, cfg.separate_value_unit_with_space)
+                }
+            }
+        }
         DisplayItem::CpuTemp => temperature_to_string(snap.cpu_temperature, cfg),
         DisplayItem::GpuTemp => temperature_to_string(snap.gpu_temperature, cfg),
         DisplayItem::HddTemp => temperature_to_string(snap.hdd_temperature, cfg),
@@ -211,28 +225,25 @@ pub fn item_sample_text(item: DisplayItem, snap: &Snapshot, cfg: &TaskbarSetting
             }
             s
         }
-        DisplayItem::Cpu | DisplayItem::Memory | DisplayItem::GpuUsage | DisplayItem::HddUsage => {
-            let mut s = "100".to_string();
-            if !cfg.hide_percent {
-                s.push_str(if cfg.separate_value_unit_with_space {
-                    " %"
-                } else {
-                    "%"
-                });
-            }
-            if item == DisplayItem::Memory
-                && matches!(
-                    cfg.memory_display,
-                    MemoryDisplay::MemoryUsed | MemoryDisplay::MemoryAvailable
-                )
-            {
-                s = data_size_to_string(
-                    snap.total_memory_kb * 1024,
-                    cfg.separate_value_unit_with_space,
-                );
-            }
-            s
+        DisplayItem::Memory if cfg.memory_display != CapacityDisplay::UsagePercentage => {
+            data_size_to_string(
+                snap.total_memory_kb * 1024,
+                cfg.separate_value_unit_with_space,
+            )
         }
+        DisplayItem::DiskSpace if cfg.disk_space_display != CapacityDisplay::UsagePercentage => {
+            // A sub-terabyte value can have more digits than the volume's total in TB.
+            if cfg.separate_value_unit_with_space {
+                "8888.88 MB".into()
+            } else {
+                "8888.88MB".into()
+            }
+        }
+        DisplayItem::Cpu
+        | DisplayItem::Memory
+        | DisplayItem::GpuUsage
+        | DisplayItem::HddUsage
+        | DisplayItem::DiskSpace => usage_to_string(100, cfg),
         DisplayItem::CpuTemp
         | DisplayItem::GpuTemp
         | DisplayItem::HddTemp

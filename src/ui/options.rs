@@ -23,8 +23,8 @@ use super::common::{
 use super::display_settings::{ItemOrderModel, hardware_filter};
 use super::prompt;
 use crate::config::{
-    DoubleClickAction, MONITOR_TIME_SPAN_MAX, MONITOR_TIME_SPAN_MIN, MemoryCleanTrigger,
-    MemoryDisplay, Runtime, Settings, SpeedUnit,
+    CapacityDisplay, DoubleClickAction, MONITOR_TIME_SPAN_MAX, MONITOR_TIME_SPAN_MIN,
+    MemoryCleanTrigger, Runtime, Settings, SpeedUnit,
 };
 use crate::display_item::{ALL_BUILTIN, DisplayItem, HardwareItem, ItemKey, all_items};
 use crate::i18n::{tr, tr_plain};
@@ -565,6 +565,16 @@ impl OptionsView {
             tr("IDS_MEMORY_USED"),
             tr("IDS_MEMORY_AVAILABLE"),
         ];
+        let mut drives: Vec<char> =
+            state::with(|s| s.snapshot.volumes.iter().map(|v| v.drive).collect());
+        // Keep an unavailable selection visible until the user chooses another drive.
+        let selected_drive = drives
+            .iter()
+            .position(|d| *d == t.disk_drive)
+            .unwrap_or_else(|| {
+                drives.push(t.disk_drive);
+                drives.len() - 1
+            });
         let digits: Vec<String> = (3..=7).map(|d| d.to_string()).collect();
         macro_rules! toggle {
             ($id:expr, $key:expr, $field:ident) => {
@@ -665,7 +675,44 @@ impl OptionsView {
                             move |i, w, cx| {
                                 Self::update(&m, w, cx, |s, _, _| {
                                     s.draft.taskbar.memory_display =
-                                        MemoryDisplay::from_i32(i as i32)
+                                        CapacityDisplay::from_i32(i as i32)
+                                })
+                            }
+                        },
+                    )),
+            )
+            .child(
+                row()
+                    .child(label(tr("IDS_DISK_SPACE")))
+                    .child(choice(
+                        "disk-drive",
+                        drives.iter().map(|d| format!("{d}:")).collect(),
+                        selected_drive,
+                        false,
+                        {
+                            let m = m.clone();
+                            move |i, w, cx| {
+                                Self::update(&m, w, cx, |s, _, _| {
+                                    s.draft.taskbar.set_disk_drive(drives[i])
+                                })
+                            }
+                        },
+                    ))
+                    .child(choice(
+                        "disk-space-display",
+                        vec![
+                            tr("IDS_USAGE_PERCENTAGE"),
+                            tr("IDS_DISK_SPACE_USED"),
+                            tr("IDS_DISK_SPACE_FREE"),
+                        ],
+                        t.disk_space_display as usize,
+                        false,
+                        {
+                            let m = m.clone();
+                            move |i, w, cx| {
+                                Self::update(&m, w, cx, |s, _, _| {
+                                    s.draft.taskbar.disk_space_display =
+                                        CapacityDisplay::from_i32(i as i32)
                                 })
                             }
                         },
@@ -2006,7 +2053,9 @@ impl OptionsView {
                                         state::with(|st| st.plugins.item_labels());
                                     for (key, _, input) in &s.disp_inputs {
                                         let text = match key {
-                                            ItemKey::Builtin(d) => d.default_label(),
+                                            ItemKey::Builtin(d) => {
+                                                d.default_label(s.draft.taskbar.disk_drive)
+                                            }
                                             ItemKey::Plugin(id) => plugin_defaults
                                                 .iter()
                                                 .find(|p| &p.0 == id)

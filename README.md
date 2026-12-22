@@ -16,6 +16,7 @@
 [TrafficMonitor](https://github.com/zhongyang219/TrafficMonitor) 的任务栏窗口，用 Rust + GPUI 重写：同样常驻任务栏，内存占用比原版低得多。此外支持深色模式、去掉桌面悬浮窗，并可在 Windows 11 开启效率模式进一步压低 CPU 占用。
 
 - 任务栏窗口嵌入 Windows 系统任务栏 Direct2D 高性能绘制。
+- 悬停可查看各本地固定盘的已用、总计和可用空间。在右键菜单的“显示设置”中勾选“磁盘空间”，再到“选项 → 任务栏窗口设置 → 显示设置”选择盘符和显示方式（已使用百分比、已用空间或可用空间）。默认显示系统盘的已使用百分比，无需管理员权限。
 - 选项设置、显示设置、更改通知区图标、鼠标提示、历史流量、连接详情、关于、检查更新、插件管理都是 [GPUI](https://github.com/longbridge/gpui-component) 窗口。
 - 通知区图标和右键菜单是 Win32 原生实现，菜单跟随系统深浅色。
 - 极致混合架构，最终仍是单文件 `TrafficBar.exe` 运行：兼容原版 C++ 插件；硬件监控嵌入 [LibreHardwareMonitorLib](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) C# 组件库，启动时从内存加载，运行目录不额外散落 DLL。

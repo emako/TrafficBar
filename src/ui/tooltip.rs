@@ -163,6 +163,18 @@ pub fn tip_lines() -> Vec<String> {
         if !shown(DisplayItem::HddUsage) && snap.hdd_usage >= 0 {
             lines.push(format!("{}: {} %", tr("IDS_HDD_USAGE"), snap.hdd_usage));
         }
+        for volume in &snap.volumes {
+            lines.push(format!(
+                "{}: {} {} / {} ({} %) · {} {}",
+                volume.drive,
+                tr("IDS_DISK_SPACE_USED"),
+                format::data_size_to_string(volume.used(), true),
+                format::data_size_to_string(volume.total, true),
+                volume.usage(),
+                tr("IDS_DISK_SPACE_FREE"),
+                format::data_size_to_string(volume.free, true),
+            ));
+        }
         let admin_items: Vec<String> = crate::display_item::ALL_BUILTIN
             .iter()
             .filter(|d| {
