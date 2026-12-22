@@ -1,27 +1,25 @@
 use crate::i18n::tr;
 
-/// Built-in taskbar items. The discriminants match `DisplayItem` in the original, because they are
-/// persisted as bit flags (`tbar_display_item`) and as positions in `item_order`.
+/// Built-in taskbar items. The original 13 positions match TrafficMonitor's bit flags.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
-#[repr(u8)]
 pub enum DisplayItem {
-    Up = 0,
-    Down = 1,
-    Cpu = 2,
-    Memory = 3,
-    GpuUsage = 4,
-    CpuTemp = 5,
-    GpuTemp = 6,
-    HddTemp = 7,
-    MainBoardTemp = 8,
-    HddUsage = 9,
-    TotalSpeed = 10,
-    CpuFreq = 11,
-    TodayTraffic = 12,
-    DiskSpace = 13,
+    Up,
+    Down,
+    Cpu,
+    Memory,
+    GpuUsage,
+    CpuTemp,
+    GpuTemp,
+    HddTemp,
+    MainBoardTemp,
+    HddUsage,
+    TotalSpeed,
+    CpuFreq,
+    TodayTraffic,
+    DiskSpace(char),
 }
 
-pub const ALL_BUILTIN: [DisplayItem; 14] = [
+const BASE_ITEMS: [DisplayItem; 13] = [
     DisplayItem::Up,
     DisplayItem::Down,
     DisplayItem::Cpu,
@@ -35,10 +33,26 @@ pub const ALL_BUILTIN: [DisplayItem; 14] = [
     DisplayItem::TotalSpeed,
     DisplayItem::CpuFreq,
     DisplayItem::TodayTraffic,
-    DisplayItem::DiskSpace,
 ];
 
+// Reserve a stable slot for each letter so mounting a volume never shifts another
+// drive's settings or the plugin indices. The UI filters out unused drive slots.
+pub const BUILTIN_COUNT: usize = BASE_ITEMS.len() + 26;
+
+pub fn builtin_items() -> impl Iterator<Item = DisplayItem> {
+    BASE_ITEMS
+        .into_iter()
+        .chain(('A'..='Z').map(DisplayItem::DiskSpace))
+}
+
 impl DisplayItem {
+    fn index(self) -> usize {
+        match self {
+            Self::DiskSpace(drive) => BASE_ITEMS.len() + (drive as usize - 'A' as usize),
+            _ => BASE_ITEMS.iter().position(|&item| item == self).unwrap(),
+        }
+    }
+
     pub fn is_temperature(self) -> bool {
         matches!(
             self,
@@ -84,16 +98,16 @@ impl DisplayItem {
             DisplayItem::HddTemp => "IDS_HDD_TEMPERATURE",
             DisplayItem::MainBoardTemp => "IDS_MAINBOARD_TEMPERATURE",
             DisplayItem::HddUsage => "IDS_HDD_USAGE",
-            DisplayItem::DiskSpace => "IDS_DISK_SPACE",
+            DisplayItem::DiskSpace(drive) => return format!("{} ({drive}:)", tr("IDS_DISK_SPACE")),
             DisplayItem::CpuFreq => "IDS_CPU_FREQ",
             DisplayItem::TodayTraffic => "IDS_TRAFFIC_USED",
         })
     }
 
     /// Default label text of the taskbar window (`CommonDisplayItem::DefaultString(false)`).
-    pub fn default_label(self, disk_drive: char) -> String {
+    pub fn default_label(self) -> String {
         match self {
-            DisplayItem::DiskSpace => format!("{disk_drive}: "),
+            DisplayItem::DiskSpace(drive) => format!("{drive}: "),
             DisplayItem::Up => "↑: ".into(),
             DisplayItem::Down => "↓: ".into(),
             DisplayItem::TotalSpeed => "↑↓: ".into(),
@@ -107,7 +121,7 @@ impl DisplayItem {
         }
     }
 
-    pub fn ini_key(self) -> &'static str {
+    pub fn ini_key(self) -> String {
         match self {
             DisplayItem::Up => "up_string",
             DisplayItem::Down => "down_string",
@@ -119,11 +133,12 @@ impl DisplayItem {
             DisplayItem::HddTemp => "hdd_temp_string",
             DisplayItem::MainBoardTemp => "main_board_temp_string",
             DisplayItem::HddUsage => "hdd_string",
-            DisplayItem::DiskSpace => "disk_space_string",
+            DisplayItem::DiskSpace(drive) => return format!("disk_space_{drive}_string"),
             DisplayItem::TotalSpeed => "total_speed_string",
             DisplayItem::CpuFreq => "cpu_freq_string",
             DisplayItem::TodayTraffic => "today_traffic_string",
         }
+        .into()
     }
 }
 
@@ -145,38 +160,50 @@ pub enum ItemKey {
 
 /// Bit set of built-in items (`DisplayItemSet`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub struct DisplayItemSet(pub u32);
+pub struct DisplayItemSet(u64);
 
 impl DisplayItemSet {
-    const MASK: u32 = (1 << ALL_BUILTIN.len()) - 1;
+    const BASE_MASK: u64 = (1 << BASE_ITEMS.len()) - 1;
+
+    // Keep the original integer setting within 32 bits. Persist volumes by drive letter.
+    pub fn from_config(bits: i32, drives: &str) -> Self {
+        let mut items = Self(bits as u64 & Self::BASE_MASK);
+        for drive in drives.chars().filter(char::is_ascii_alphabetic) {
+            items.set(DisplayItem::DiskSpace(drive.to_ascii_uppercase()), true);
+        }
+        items
+    }
+
+    pub fn base_bits(self) -> i32 {
+        (self.0 & Self::BASE_MASK) as i32
+    }
+
+    pub fn drives(self) -> String {
+        ('A'..='Z')
+            .filter(|&drive| self.contains(DisplayItem::DiskSpace(drive)))
+            .collect()
+    }
 
     pub fn contains(&self, item: DisplayItem) -> bool {
-        self.0 & (1 << item as u32) != 0
+        self.0 & (1 << item.index()) != 0
     }
     pub fn set(&mut self, item: DisplayItem, on: bool) {
         if on {
-            self.0 |= 1 << item as u32;
+            self.0 |= 1 << item.index();
         } else {
-            self.0 &= !(1 << item as u32);
+            self.0 &= !(1 << item.index());
         }
     }
     pub fn is_empty(&self) -> bool {
-        self.0 & Self::MASK == 0
-    }
-    pub fn from_int(v: i32) -> Self {
-        DisplayItemSet(v as u32 & Self::MASK)
-    }
-    pub fn to_int(&self) -> i32 {
-        (self.0 & Self::MASK) as i32
+        self.0 == 0
     }
 }
 
 /// Every taskbar item in default order: built-ins first, then plugin items in load order
 /// (`CPluginManager::AllDisplayItemsWithPlugins`).
 pub fn all_items(plugin_ids: &[String]) -> Vec<ItemKey> {
-    ALL_BUILTIN
-        .iter()
-        .map(|d| ItemKey::Builtin(*d))
+    builtin_items()
+        .map(ItemKey::Builtin)
         .chain(plugin_ids.iter().map(|id| ItemKey::Plugin(id.clone())))
         .collect()
 }
@@ -188,19 +215,13 @@ pub struct ItemOrder {
 }
 
 impl ItemOrder {
-    pub fn from_string(s: &str, item_count: usize, saved_builtins: usize) -> Self {
+    pub fn from_string(s: &str, item_count: usize, saved_indices: &[usize]) -> Self {
         let mut o = ItemOrder {
             order: s
                 .split(',')
                 .filter(|p| !p.trim().is_empty())
-                .map(|p| crate::config::ini::atoi(p))
-                .map(|i| {
-                    if i >= saved_builtins as i32 {
-                        i.saturating_add((ALL_BUILTIN.len() - saved_builtins) as i32)
-                    } else {
-                        i
-                    }
-                })
+                .filter_map(|p| saved_indices.get(crate::config::ini::atoi(p) as usize))
+                .map(|&i| i as i32)
                 .collect(),
         };
         o.normalize(item_count);

@@ -9,9 +9,21 @@ use gpui_component::{ActiveTheme, h_flex, scroll::ScrollableElement, v_flex};
 use super::Slot;
 use super::common::{self, button, footer, primary_button};
 use crate::config::TaskbarSettings;
-use crate::display_item::{ItemKey, ItemOrder, all_items};
+use crate::display_item::{DisplayItem, ItemKey, ItemOrder, all_items};
 use crate::i18n::{tr, tr_plain};
 use crate::state;
+
+/// Keep selected drives configurable even while the volume is offline.
+pub fn available_drives(t: &TaskbarSettings) -> Vec<char> {
+    state::with(|s| {
+        ('A'..='Z')
+            .filter(|&drive| {
+                s.snapshot.disk_space(drive).is_some()
+                    || t.display_item.contains(DisplayItem::DiskSpace(drive))
+            })
+            .collect()
+    })
+}
 
 #[derive(Clone)]
 pub struct OrderEntry {
@@ -44,6 +56,7 @@ impl ItemOrderModel {
             )
         });
         let all = all_items(&ids);
+        let drives = available_drives(t);
         let mut entries = Vec::new();
         for i in &t.item_order.order {
             let Some(key) = all.get(*i as usize) else {
@@ -53,6 +66,9 @@ impl ItemOrderModel {
                 continue;
             }
             let name = match key {
+                ItemKey::Builtin(DisplayItem::DiskSpace(drive)) if !drives.contains(drive) => {
+                    continue;
+                }
                 ItemKey::Builtin(d) => d.name(),
                 ItemKey::Plugin(id) => names
                     .iter()
@@ -109,10 +125,7 @@ impl ItemOrderModel {
         for e in &self.entries {
             t.set_item_displayed(&e.key, e.checked);
         }
-        if t.display_item.is_empty() && t.plugin_display_item.is_empty() {
-            t.display_item
-                .set(crate::display_item::DisplayItem::Up, true);
-        }
+        t.valid();
     }
 
     /// The check list plus the move/restore buttons. `update` mutates the model owned by the caller.
@@ -231,7 +244,7 @@ impl Render for DisplaySettingsView {
                             let model = v.read(cx).model.clone();
                             let mut settings = state::with(|s| s.settings.clone());
                             let count = state::with(|s| s.plugins.item_ids().len())
-                                + crate::display_item::ALL_BUILTIN.len();
+                                + crate::display_item::BUILTIN_COUNT;
                             model.apply_to(&mut settings.taskbar, count);
                             crate::app::apply_settings(settings);
                         }

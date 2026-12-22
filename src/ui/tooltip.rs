@@ -175,10 +175,9 @@ pub fn tip_lines() -> Vec<String> {
                 format::data_size_to_string(volume.free, true),
             ));
         }
-        let admin_items: Vec<String> = crate::display_item::ALL_BUILTIN
-            .iter()
+        let admin_items: Vec<String> = crate::display_item::builtin_items()
             .filter(|d| {
-                d.requires_admin() && !s.rt.elevated && t.is_item_displayed(&ItemKey::Builtin(**d))
+                d.requires_admin() && !s.rt.elevated && t.is_item_displayed(&ItemKey::Builtin(*d))
             })
             .map(|d| d.name())
             .collect();

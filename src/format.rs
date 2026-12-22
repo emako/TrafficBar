@@ -175,11 +175,11 @@ pub fn item_value_text(item: DisplayItem, snap: &Snapshot, cfg: &TaskbarSettings
         },
         DisplayItem::GpuUsage => usage_to_string(snap.gpu_usage, cfg),
         DisplayItem::HddUsage => usage_to_string(snap.hdd_usage, cfg),
-        DisplayItem::DiskSpace => {
-            let Some(space) = snap.disk_space(cfg.disk_drive) else {
+        DisplayItem::DiskSpace(drive) => {
+            let Some(space) = snap.disk_space(drive) else {
                 return "--".into();
             };
-            match cfg.disk_space_display {
+            match cfg.disk_display(drive) {
                 CapacityDisplay::UsagePercentage => usage_to_string(space.usage(), cfg),
                 CapacityDisplay::Used => {
                     data_size_to_string(space.used(), cfg.separate_value_unit_with_space)
@@ -231,7 +231,9 @@ pub fn item_sample_text(item: DisplayItem, snap: &Snapshot, cfg: &TaskbarSetting
                 cfg.separate_value_unit_with_space,
             )
         }
-        DisplayItem::DiskSpace if cfg.disk_space_display != CapacityDisplay::UsagePercentage => {
+        DisplayItem::DiskSpace(drive)
+            if cfg.disk_display(drive) != CapacityDisplay::UsagePercentage =>
+        {
             // A sub-terabyte value can have more digits than the volume's total in TB.
             if cfg.separate_value_unit_with_space {
                 "8888.88 MB".into()
@@ -243,7 +245,7 @@ pub fn item_sample_text(item: DisplayItem, snap: &Snapshot, cfg: &TaskbarSetting
         | DisplayItem::Memory
         | DisplayItem::GpuUsage
         | DisplayItem::HddUsage
-        | DisplayItem::DiskSpace => usage_to_string(100, cfg),
+        | DisplayItem::DiskSpace(_) => usage_to_string(100, cfg),
         DisplayItem::CpuTemp
         | DisplayItem::GpuTemp
         | DisplayItem::HddTemp

@@ -20,13 +20,13 @@ use super::common::{
     StepperSet, admin_mark, button, check, choice, colorref_to_hsla, footer, group,
     hsla_to_colorref, label, muted, primary_button, radio, row, stepper, thin_vscroll,
 };
-use super::display_settings::{ItemOrderModel, hardware_filter};
+use super::display_settings::{ItemOrderModel, available_drives, hardware_filter};
 use super::prompt;
 use crate::config::{
     CapacityDisplay, DoubleClickAction, MONITOR_TIME_SPAN_MAX, MONITOR_TIME_SPAN_MIN,
     MemoryCleanTrigger, Runtime, Settings, SpeedUnit,
 };
-use crate::display_item::{ALL_BUILTIN, DisplayItem, HardwareItem, ItemKey, all_items};
+use crate::display_item::{BUILTIN_COUNT, DisplayItem, HardwareItem, ItemKey, all_items};
 use crate::i18n::{tr, tr_plain};
 use crate::monitor::hardware::HardwareState;
 use crate::state;
@@ -61,11 +61,13 @@ pub struct OptionsView {
     _subs: Vec<Subscription>,
 }
 
-fn item_names() -> Vec<(ItemKey, String)> {
+fn item_names(t: &crate::config::TaskbarSettings) -> Vec<(ItemKey, String)> {
+    let drives = available_drives(t);
     state::with(|s| {
         let ids = s.plugins.item_ids();
         all_items(&ids)
             .into_iter()
+            .filter(|k| !matches!(k, ItemKey::Builtin(DisplayItem::DiskSpace(d)) if !drives.contains(d)))
             .map(|k| {
                 let name = match &k {
                     ItemKey::Builtin(d) => d.name(),
@@ -565,16 +567,6 @@ impl OptionsView {
             tr("IDS_MEMORY_USED"),
             tr("IDS_MEMORY_AVAILABLE"),
         ];
-        let mut drives: Vec<char> =
-            state::with(|s| s.snapshot.volumes.iter().map(|v| v.drive).collect());
-        // Keep an unavailable selection visible until the user chooses another drive.
-        let selected_drive = drives
-            .iter()
-            .position(|d| *d == t.disk_drive)
-            .unwrap_or_else(|| {
-                drives.push(t.disk_drive);
-                drives.len() - 1
-            });
         let digits: Vec<String> = (3..=7).map(|d| d.to_string()).collect();
         macro_rules! toggle {
             ($id:expr, $key:expr, $field:ident) => {
@@ -681,43 +673,47 @@ impl OptionsView {
                         },
                     )),
             )
-            .child(
+            .children(available_drives(t).into_iter().map(|drive| {
+                let item = DisplayItem::DiskSpace(drive);
                 row()
-                    .child(label(tr("IDS_DISK_SPACE")))
-                    .child(choice(
-                        "disk-drive",
-                        drives.iter().map(|d| format!("{d}:")).collect(),
-                        selected_drive,
+                    .child(check(
+                        format!("disk-drive-{drive}"),
+                        item.name(),
+                        t.display_item.contains(item),
+                        false,
                         false,
                         {
                             let m = m.clone();
-                            move |i, w, cx| {
+                            move |checked, w, cx| {
                                 Self::update(&m, w, cx, |s, _, _| {
-                                    s.draft.taskbar.set_disk_drive(drives[i])
+                                    s.draft.taskbar.display_item.set(item, checked)
                                 })
                             }
                         },
+                        cx,
                     ))
                     .child(choice(
-                        "disk-space-display",
+                        format!("disk-space-display-{drive}"),
                         vec![
                             tr("IDS_USAGE_PERCENTAGE"),
                             tr("IDS_DISK_SPACE_USED"),
                             tr("IDS_DISK_SPACE_FREE"),
                         ],
-                        t.disk_space_display as usize,
+                        t.disk_display(drive) as usize,
                         false,
                         {
                             let m = m.clone();
                             move |i, w, cx| {
                                 Self::update(&m, w, cx, |s, _, _| {
-                                    s.draft.taskbar.disk_space_display =
-                                        CapacityDisplay::from_i32(i as i32)
+                                    s.draft
+                                        .taskbar
+                                        .disk_space_display
+                                        .insert(drive, CapacityDisplay::from_i32(i as i32));
                                 })
                             }
                         },
-                    )),
-            )
+                    ))
+            }))
             .child(
                 row()
                     .child(label(tr("TXT_ITEM_SPACING")))
@@ -1935,7 +1931,7 @@ impl OptionsView {
 
     fn open_item_colors(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.item_colors.clear();
-        for (key, name) in item_names() {
+        for (key, name) in item_names(&self.draft.taskbar) {
             let c = self
                 .draft
                 .taskbar
@@ -2004,7 +2000,7 @@ impl OptionsView {
 
     fn open_display_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.disp_inputs.clear();
-        for (key, name) in item_names() {
+        for (key, name) in item_names(&self.draft.taskbar) {
             let text = self.draft.taskbar.label(&key);
             let input = cx.new(|cx| InputState::new(window, cx).default_value(text));
             self.disp_inputs.push((key, name, input));
@@ -2053,9 +2049,7 @@ impl OptionsView {
                                         state::with(|st| st.plugins.item_labels());
                                     for (key, _, input) in &s.disp_inputs {
                                         let text = match key {
-                                            ItemKey::Builtin(d) => {
-                                                d.default_label(s.draft.taskbar.disk_drive)
-                                            }
+                                            ItemKey::Builtin(d) => d.default_label(),
                                             ItemKey::Plugin(id) => plugin_defaults
                                                 .iter()
                                                 .find(|p| &p.0 == id)
@@ -2116,7 +2110,7 @@ impl OptionsView {
                     Self::update(&me_ok, w, cx, |s, _, _| {
                         if let Some(m) = s.order_model.take() {
                             let count =
-                                state::with(|st| st.plugins.item_ids().len()) + ALL_BUILTIN.len();
+                                state::with(|st| st.plugins.item_ids().len()) + BUILTIN_COUNT;
                             m.apply_to(&mut s.draft.taskbar, count);
                         }
                     });
