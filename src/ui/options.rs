@@ -1198,12 +1198,18 @@ impl OptionsView {
                             }
                         },
                     ))
-                    .child(radio("src-gitee", "Gitee", g.update_source == 1, false, {
-                        let m = m.clone();
-                        move |w, cx| {
-                            Self::update(&m, w, cx, |s, _, _| s.draft.general.update_source = 1)
-                        }
-                    })),
+                    .child(radio(
+                        "src-gitee",
+                        "Gitee",
+                        g.update_source == 1,
+                        !crate::config::GITEE_UPDATES_ENABLED,
+                        {
+                            let m = m.clone();
+                            move |w, cx| {
+                                Self::update(&m, w, cx, |s, _, _| s.draft.general.update_source = 1)
+                            }
+                        },
+                    )),
             )
             .child(row().child(label(tr("TXT_LANGUAGE"))).child(choice(
                 "language",

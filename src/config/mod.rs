@@ -13,6 +13,8 @@ use ini::Ini;
 
 pub const MONITOR_TIME_SPAN_MIN: i32 = 200;
 pub const MONITOR_TIME_SPAN_MAX: i32 = 30000;
+// Keep the selector and saved preferences on GitHub until the Gitee feed is available.
+pub const GITEE_UPDATES_ENABLED: bool = false;
 pub const TASKBAR_DEFAULT_STYLE_NUM: usize = 4;
 pub const TASKBAR_DEFAULT_LIGHT_STYLE_INDEX: i32 = 3;
 const TASKBAR_TRANSPARENT_COLOR1: u32 = rgb(52, 28, 41);
@@ -633,10 +635,8 @@ impl Settings {
             check_update_when_start: ini.get_bool("general", "check_update_when_start", true),
             always_run_as_admin: ini.get_bool("general", "always_run_as_admin", false),
             efficiency_mode: ini.get_bool("general", "efficiency_mode", false),
-            update_source: ini.get_int(
-                "general",
-                "update_source",
-                if i18n::is_zh() { 1 } else { 0 },
+            update_source: i32::from(
+                GITEE_UPDATES_ENABLED && ini.get_int("general", "update_source", 0) == 1,
             ),
             auto_run: false,
             auto_run_by_task_scheduler: ini.get_bool(
@@ -1448,6 +1448,22 @@ mod tests {
             elevated: false,
             web_experience_detected: false,
         }
+    }
+
+    #[test]
+    fn unavailable_gitee_source_falls_back_to_github() {
+        let dir = std::env::temp_dir().join(format!("TrafficBar-source-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("config.ini");
+        let load = || Settings::load(dir.clone(), false, &[], &runtime());
+        assert_eq!(load().general.update_source, 0);
+        std::fs::write(&path, "[general]\nupdate_source=1\n").unwrap();
+        let settings = load();
+        assert_eq!(settings.general.update_source, 0);
+        assert!(settings.save(&[]));
+        assert_eq!(Ini::load(&path).get_int("general", "update_source", -1), 0);
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(dir).unwrap();
     }
 
     #[test]
