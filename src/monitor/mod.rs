@@ -3,6 +3,7 @@ pub mod hardware;
 pub mod history;
 pub mod net;
 pub mod pdh;
+pub mod quota;
 
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
@@ -27,6 +28,7 @@ pub struct Snapshot {
     pub gpu_usage: i32,
     pub hdd_usage: i32,
     pub volumes: Vec<DiskSpace>,
+    pub quotas: quota::Readings,
     pub cpu_freq: f32,
     pub cpu_temperature: f32,
     pub gpu_temperature: f32,
@@ -54,6 +56,7 @@ impl Default for Snapshot {
             gpu_usage: -1,
             hdd_usage: -1,
             volumes: Vec::new(),
+            quotas: Default::default(),
             cpu_freq: -1.0,
             cpu_temperature: -1.0,
             gpu_temperature: -1.0,
@@ -67,6 +70,7 @@ impl Default for Snapshot {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct MonitorParams {
+    pub agents: Vec<quota::Agent>,
     pub interval_ms: u32,
     pub cpu_by_time: bool,
     pub show_all_interface: bool,
@@ -167,6 +171,7 @@ struct Monitor {
     gpu: pdh::GpuUsage,
     disk: pdh::DiskUsage,
     volumes: Vec<DiskSpace>,
+    quotas: quota::Poller,
     freq: pdh::CpuFreq,
     hw: HardwareMonitor,
     plugins: Arc<PluginHost>,
@@ -204,6 +209,7 @@ impl Monitor {
             gpu: pdh::GpuUsage::new(),
             disk: pdh::DiskUsage::new(),
             volumes: Vec::new(),
+            quotas: Default::default(),
             freq: pdh::CpuFreq::new(),
             hw: HardwareMonitor::new(),
             plugins,
@@ -470,6 +476,7 @@ impl Monitor {
             gpu_usage,
             hdd_usage,
             volumes: self.volumes.clone(),
+            quotas: self.quotas.poll(&self.params.agents),
             cpu_freq,
             today_up_traffic: self.today_up,
             today_down_traffic: self.today_down,

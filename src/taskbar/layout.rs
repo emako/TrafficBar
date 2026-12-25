@@ -370,6 +370,10 @@ pub fn draw(frame: &Frame, layout: &Layout, ctx: &Context, graphs: &mut GraphHis
                     DisplayItem::MainBoardTemp => Some(snap.main_board_temperature as i32),
                     DisplayItem::HddUsage => Some(snap.hdd_usage),
                     DisplayItem::DiskSpace(drive) => snap.disk_space(*drive).map(|v| v.usage()),
+                    DisplayItem::Quota(agent) => snap
+                        .quotas
+                        .get(agent)
+                        .and_then(|q| q.percent(s.quota_remaining)),
                     DisplayItem::Up => Some(netspeed_percent(snap.out_speed, s)),
                     DisplayItem::Down => Some(netspeed_percent(snap.in_speed, s)),
                     DisplayItem::TotalSpeed => {

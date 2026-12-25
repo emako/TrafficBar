@@ -1,4 +1,5 @@
 use crate::i18n::tr;
+use crate::monitor::quota::Agent;
 
 /// Built-in taskbar items. The original 13 positions match TrafficMonitor's bit flags.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
@@ -17,6 +18,7 @@ pub enum DisplayItem {
     CpuFreq,
     TodayTraffic,
     DiskSpace(char),
+    Quota(Agent),
 }
 
 const BASE_ITEMS: [DisplayItem; 13] = [
@@ -37,17 +39,21 @@ const BASE_ITEMS: [DisplayItem; 13] = [
 
 // Reserve a stable slot for each letter so mounting a volume never shifts another
 // drive's settings or the plugin indices. The UI filters out unused drive slots.
-pub const BUILTIN_COUNT: usize = BASE_ITEMS.len() + 26;
+const QUOTA_START: usize = BASE_ITEMS.len() + 26;
+pub const BUILTIN_COUNT: usize = QUOTA_START + Agent::ALL.len();
+const _: () = assert!(BUILTIN_COUNT <= 64);
 
 pub fn builtin_items() -> impl Iterator<Item = DisplayItem> {
     BASE_ITEMS
         .into_iter()
         .chain(('A'..='Z').map(DisplayItem::DiskSpace))
+        .chain(Agent::ALL.map(DisplayItem::Quota))
 }
 
 impl DisplayItem {
     fn index(self) -> usize {
         match self {
+            Self::Quota(agent) => QUOTA_START + agent as usize,
             Self::DiskSpace(drive) => BASE_ITEMS.len() + (drive as usize - 'A' as usize),
             _ => BASE_ITEMS.iter().position(|&item| item == self).unwrap(),
         }
@@ -99,6 +105,9 @@ impl DisplayItem {
             DisplayItem::MainBoardTemp => "IDS_MAINBOARD_TEMPERATURE",
             DisplayItem::HddUsage => "IDS_HDD_USAGE",
             DisplayItem::DiskSpace(drive) => return format!("{} ({drive}:)", tr("IDS_DISK_SPACE")),
+            DisplayItem::Quota(agent) => {
+                return format!("{} · {}", agent.name(), tr("IDS_AGENT_QUOTA"));
+            }
             DisplayItem::CpuFreq => "IDS_CPU_FREQ",
             DisplayItem::TodayTraffic => "IDS_TRAFFIC_USED",
         })
@@ -108,6 +117,7 @@ impl DisplayItem {
     pub fn default_label(self) -> String {
         match self {
             DisplayItem::DiskSpace(drive) => format!("{drive}: "),
+            DisplayItem::Quota(agent) => format!("{}: ", agent.name()),
             DisplayItem::Up => "↑: ".into(),
             DisplayItem::Down => "↓: ".into(),
             DisplayItem::TotalSpeed => "↑↓: ".into(),
@@ -134,6 +144,7 @@ impl DisplayItem {
             DisplayItem::MainBoardTemp => "main_board_temp_string",
             DisplayItem::HddUsage => "hdd_string",
             DisplayItem::DiskSpace(drive) => return format!("disk_space_{drive}_string"),
+            DisplayItem::Quota(agent) => return format!("quota_{}_string", agent.id()),
             DisplayItem::TotalSpeed => "total_speed_string",
             DisplayItem::CpuFreq => "cpu_freq_string",
             DisplayItem::TodayTraffic => "today_traffic_string",
@@ -182,6 +193,12 @@ impl DisplayItemSet {
         ('A'..='Z')
             .filter(|&drive| self.contains(DisplayItem::DiskSpace(drive)))
             .collect()
+    }
+
+    pub fn agents(self) -> impl Iterator<Item = Agent> {
+        Agent::ALL
+            .into_iter()
+            .filter(move |&a| self.contains(DisplayItem::Quota(a)))
     }
 
     pub fn contains(&self, item: DisplayItem) -> bool {

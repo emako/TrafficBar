@@ -175,6 +175,11 @@ pub fn tip_lines() -> Vec<String> {
                 format::data_size_to_string(volume.free, true),
             ));
         }
+        for agent in t.display_item.agents() {
+            if let Some(reading) = snap.quotas.get(&agent) {
+                lines.extend(reading.details(agent, t.quota_remaining));
+            }
+        }
         let admin_items: Vec<String> = crate::display_item::builtin_items()
             .filter(|d| {
                 d.requires_admin() && !s.rt.elevated && t.is_item_displayed(&ItemKey::Builtin(*d))

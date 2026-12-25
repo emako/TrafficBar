@@ -654,6 +654,11 @@ impl OptionsView {
                 separate_value_unit_with_space
             ))
             .child(toggle!("tooltip", "TXT_SHOW_TOOL_TIP_CHK", show_tool_tip))
+            .child(toggle!(
+                "quota-remaining",
+                "TXT_AGENT_REMAINING",
+                quota_remaining
+            ))
             .child(
                 row()
                     .child(label(tr("TXT_MEMORY_DISPLAY_MODE")))

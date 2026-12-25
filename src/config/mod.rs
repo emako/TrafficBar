@@ -164,6 +164,7 @@ pub struct TaskbarSettings {
     pub separate_value_unit_with_space: bool,
     pub show_tool_tip: bool,
     pub memory_display: CapacityDisplay,
+    pub quota_remaining: bool,
     pub disk_space_display: HashMap<char, CapacityDisplay>,
     pub unit_byte: bool,
     pub speed_unit: SpeedUnit,
@@ -618,6 +619,11 @@ impl Settings {
             .iter()
             .enumerate()
             .filter_map(|(i, key)| {
+                // Plugins followed the last built-in slot in the saved version.
+                if matches!(key, ItemKey::Builtin(DisplayItem::Quota(_))) && i as i32 >= saved_count
+                {
+                    return None;
+                }
                 if let ItemKey::Builtin(DisplayItem::DiskSpace(drive)) = key {
                     if saved_count <= 14 && Some(*drive) != legacy_drive {
                         return None;
@@ -740,7 +746,11 @@ impl Settings {
             drives.push(drive);
         }
         let mut display_item = DisplayItemSet::from_config(bits, &drives);
+        let agents = ini.get_string("task_bar", "quota_agents", "");
         for d in builtin_items() {
+            if let DisplayItem::Quota(agent) = d {
+                display_item.set(d, agents.split(',').any(|id| id.trim() == agent.id()));
+            }
             if let Some(hw) = d.hardware() {
                 if !general.is_hardware_enabled(hw) {
                     display_item.set(d, false);
@@ -814,6 +824,7 @@ impl Settings {
             ),
             show_tool_tip: ini.get_bool("task_bar", "show_tool_tip", true),
             memory_display: CapacityDisplay::from_i32(ini.get_int("task_bar", "memory_display", 0)),
+            quota_remaining: ini.get_bool("task_bar", "quota_remaining", false),
             disk_space_display,
             unit_byte: ini.get_bool("task_bar", "unit_byte", true),
             speed_unit: SpeedUnit::from_i32(ini.get_int("task_bar", "task_bar_speed_unit", 0)),
@@ -1057,6 +1068,16 @@ impl Settings {
         );
         ini.set_int("task_bar", "tbar_display_item", t.display_item.base_bits());
         ini.set_string("task_bar", "disk_drives", &t.display_item.drives());
+        ini.set_string(
+            "task_bar",
+            "quota_agents",
+            &t.display_item
+                .agents()
+                .map(|a| a.id())
+                .collect::<Vec<_>>()
+                .join(","),
+        );
+        ini.set_bool("task_bar", "quota_remaining", t.quota_remaining);
         ini.set_string("task_bar", "font_name", &t.font.name);
         ini.set_int("task_bar", "font_size", t.font.size);
         let bits = (t.font.bold as i32)
@@ -1464,6 +1485,52 @@ mod tests {
         assert_eq!(Ini::load(&path).get_int("general", "update_source", -1), 0);
         std::fs::remove_file(path).unwrap();
         std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn quota_items_preserve_v125_plugin_indices_and_round_trip() {
+        use crate::monitor::quota::Agent;
+        let dir = std::env::temp_dir().join(format!("TrafficBar-quotas-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("config.ini");
+        let colors = "1,2,".repeat(39) + "41,42,";
+        std::fs::write(
+            &path,
+            format!(
+                "[task_bar]\nbuiltin_count=39\nitem_order=39,12,13\ntask_bar_text_color={colors}\n"
+            ),
+        )
+        .unwrap();
+        let plugins = [("plugin".into(), "Label".into())];
+        let ids = ["plugin".into()];
+        let plugin = ItemKey::Plugin("plugin".into());
+        let all = all_items(&ids);
+        let mut settings = Settings::load(dir.clone(), false, &plugins, &runtime());
+        let t = &mut settings.taskbar;
+        assert_eq!(t.item_order.ordered(&all)[0], plugin);
+        assert_eq!(t.text_colors[&plugin].value, 42);
+        assert_eq!(t.display_item.agents().count(), 0);
+        for agent in Agent::ALL {
+            t.display_item.set(DisplayItem::Quota(agent), true);
+        }
+        t.quota_remaining = true;
+        assert!(settings.save(&ids));
+        let loaded = Settings::load(dir.clone(), false, &plugins, &runtime()).taskbar;
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+        assert!(loaded.quota_remaining);
+        assert_eq!(loaded.display_item.agents().collect::<Vec<_>>(), Agent::ALL);
+        assert_eq!(loaded.item_order.ordered(&all)[0], plugin);
+        assert_eq!(loaded.text_colors[&plugin].value, 42);
+        assert_eq!(loaded.display_item.drives(), "");
+        assert_eq!(
+            item_value_text(
+                DisplayItem::Quota(Agent::Codex),
+                &Snapshot::default(),
+                &loaded
+            ),
+            "--"
+        );
     }
 
     #[test]

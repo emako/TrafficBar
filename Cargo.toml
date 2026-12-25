@@ -12,6 +12,8 @@ name = "TrafficBar"
 path = "src/main.rs"
 
 [dependencies]
+base64 = "0.22"
+wait-timeout = "0.2"
 gpui = "0.2.2"
 gpui-component = "0.5.1"
 anyhow = "1"
@@ -47,6 +49,7 @@ features = [
     "Win32_Networking_WinSock",
     "Win32_Networking_WinHttp",
     "Win32_Security",
+    "Win32_Security_Cryptography",
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
     "Win32_System_IO",

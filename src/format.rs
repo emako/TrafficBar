@@ -162,6 +162,14 @@ pub fn item_value_text(item: DisplayItem, snap: &Snapshot, cfg: &TaskbarSettings
             s
         }
         DisplayItem::Cpu => usage_to_string(snap.cpu_usage, cfg),
+        DisplayItem::Quota(agent) => match snap.quotas.get(&agent) {
+            Some(reading) => reading
+                .percent(cfg.quota_remaining)
+                .map(|p| usage_to_string(p, cfg))
+                .or_else(|| reading.balance())
+                .unwrap_or_else(|| "--".into()),
+            None => "--".into(),
+        },
         DisplayItem::Memory => match cfg.memory_display {
             CapacityDisplay::Used => data_size_to_string(
                 snap.used_memory_kb * 1024,
@@ -241,7 +249,9 @@ pub fn item_sample_text(item: DisplayItem, snap: &Snapshot, cfg: &TaskbarSetting
                 "8888.88MB".into()
             }
         }
-        DisplayItem::Cpu
+        DisplayItem::Quota(crate::monitor::quota::Agent::DeepSeek) => "¥88888.88".into(),
+        DisplayItem::Quota(_)
+        | DisplayItem::Cpu
         | DisplayItem::Memory
         | DisplayItem::GpuUsage
         | DisplayItem::HddUsage

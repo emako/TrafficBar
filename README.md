@@ -21,6 +21,29 @@
 - 通知区图标和右键菜单是 Win32 原生实现，菜单跟随系统深浅色。
 - 极致混合架构，最终仍是单文件 `TrafficBar.exe` 运行：兼容原版 C++ 插件；硬件监控嵌入 [LibreHardwareMonitorLib](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) C# 组件库，启动时从内存加载，运行目录不额外散落 DLL。
 
+## AI 额度
+
+右键任务栏上的 TrafficBar，打开「显示设置」，勾选需要的 Agent 并调整顺序。所有来源默认关闭。TrafficBar 独立读取本机登录状态，每 5 分钟在后台查询一次，额度重置时提前刷新。无需安装或运行 Orca。
+
+任务栏显示各时段或模型中最高的已用百分比。例如 5 小时已用 20%、7 天已用 65% 时，显示 65%。在「选项 → 任务栏窗口设置」勾选「显示 AI 额度剩余百分比」后显示 35%。悬停可看各项明细，↻ 后为本地重置时间。DeepSeek 直接显示账户余额。
+
+| 来源 | 本机登录或配置 |
+| --- | --- |
+| Claude | Claude Code 登录、`CLAUDE_CODE_OAUTH_TOKEN` 或 OpenCode 的 Anthropic OAuth |
+| Codex | Codex 的 ChatGPT 登录，支持 `CODEX_HOME` |
+| Gemini | Gemini CLI 登录或 OpenCode 的 Google OAuth |
+| OpenCode Go | OpenCode 的 Go 密钥或 `OPENCODE_API_KEY` |
+| MiniMax | `MINIMAX_API_KEY`、国内站 `MINIMAX_CN_API_KEY` 或 OpenCode 对应密钥 |
+| Grok、Muse | 已登录且提供 `usage --json` 的 CLI |
+| Antigravity | 已登录且提供 `agy usage --output-format json` 的 CLI |
+| Cursor | Cursor CLI 或 Cursor 桌面版登录 |
+| Copilot | GitHub CLI 登录或 Copilot CLI 的本机额度缓存 |
+| Kimi | Kimi Code CLI 默认站点登录 |
+| ZCode | ZCode CLI 配置中的 GLM Coding Plan 密钥、`ZAI_API_KEY` 或 `ZHIPUAI_API_KEY` |
+| DeepSeek | `DEEPSEEK_API_KEY` 或 OpenCode 的 DeepSeek 密钥 |
+
+看到 `--` 时，请检查对应客户端的登录状态、套餐和网络。登录过期后请在原客户端续签。CLI 需在 PATH 中或位于用户目录下的 `.local/bin`。修改环境变量后需重新启动 TrafficBar。TrafficBar 不把令牌或密钥写入配置文件和日志。
+
 ## 截图
 
 <p align="center">

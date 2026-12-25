@@ -6166,6 +6166,7 @@ name = "traffic-bar"
 version = "1.2.5"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "cc",
  "chrono",
  "embed-resource",
@@ -6179,6 +6180,7 @@ dependencies = [
  "smol",
  "url",
  "velopack",
+ "wait-timeout",
  "windows 0.61.3",
  "windows-numerics 0.2.0",
 ]
