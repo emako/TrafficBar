@@ -152,7 +152,7 @@ fn post_monitor(ev: MonitorEvent) {
 pub fn monitor_params(s: &Settings) -> MonitorParams {
     let g = &s.general;
     MonitorParams {
-        agents: s.taskbar.display_item.agents().collect(),
+        agents: s.taskbar.quotas.agents().collect(),
         interval_ms: g
             .monitor_time_span
             .clamp(config::MONITOR_TIME_SPAN_MIN, config::MONITOR_TIME_SPAN_MAX)

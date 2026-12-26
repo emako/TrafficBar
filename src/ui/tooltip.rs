@@ -175,7 +175,7 @@ pub fn tip_lines() -> Vec<String> {
                 format::data_size_to_string(volume.free, true),
             ));
         }
-        for agent in t.display_item.agents() {
+        for agent in t.quotas.agents() {
             if let Some(reading) = snap.quotas.get(&agent) {
                 lines.extend(reading.details(agent, t.quota_remaining));
             }

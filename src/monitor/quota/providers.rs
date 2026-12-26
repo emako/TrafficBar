@@ -1,5 +1,5 @@
 //! Provider response formats. All percentages are stored as consumed, never remaining.
-use super::{Agent, Reading};
+use super::{Agent, Balance, Reading};
 use chrono::{DateTime, NaiveDate};
 use serde_json::Value;
 
@@ -53,17 +53,32 @@ pub(super) fn parse(agent: Agent, v: &Value) -> Reading {
     let mut r = Reading::default();
     match agent {
         Agent::Codex => {
-            for (key, fallback) in [("primary_window", 300), ("secondary_window", 10080)] {
-                let w = &v["rate_limit"][key];
-                let minutes = w["limit_window_seconds"]
-                    .as_u64()
-                    .map(|s| s.div_ceil(60))
-                    .unwrap_or(fallback);
-                r.push(
-                    &duration(minutes),
-                    num(&w["used_percent"]),
-                    time(&w["reset_at"]),
-                );
+            let mut add = |prefix: &str, limit: &Value| {
+                for (key, fallback) in [("primary_window", 300), ("secondary_window", 10080)] {
+                    let w = &limit[key];
+                    let minutes = w["limit_window_seconds"]
+                        .as_u64()
+                        .map(|s| s.div_ceil(60))
+                        .unwrap_or(fallback);
+                    let period = duration(minutes);
+                    let used = num(&w["used_percent"]);
+                    let reset = time(&w["reset_at"]);
+                    if prefix.is_empty() {
+                        r.push(&period, used, reset);
+                    } else {
+                        r.push_extra(&format!("{prefix} {period}"), used, reset);
+                    }
+                }
+            };
+            add("", &v["rate_limit"]);
+            add("Code Review", &v["code_review_rate_limit"]);
+            for extra in items(&v["additional_rate_limits"]) {
+                if let Some(name) = extra["limit_name"]
+                    .as_str()
+                    .or(extra["metered_feature"].as_str())
+                {
+                    add(name, &extra["rate_limit"]);
+                }
             }
         }
         Agent::Claude => {
@@ -80,20 +95,23 @@ pub(super) fn parse(agent: Agent, v: &Value) -> Reading {
                 let w = &v[key];
                 r.push(name, num(&w["utilization"]), time(&w["resets_at"]));
             }
-            if r.windows.is_empty() {
-                let spend = &v["spend"];
-                let extra = &v["extra_usage"];
-                let percent = num(&spend["percent"])
+            let extra = &v["extra_usage"];
+            if extra["is_enabled"] != false {
+                let percent = num(&v["spend"]["percent"])
                     .or_else(|| ratio(extra, "monthly_limit", "used_credits"))
                     .or_else(|| num(&extra["utilization"]));
-                r.push("30d", percent, None);
+                r.push_extra("extra", percent, time(&extra["resets_at"]));
             }
         }
         Agent::Gemini => {
             for w in items(v.get("buckets").unwrap_or(v)) {
                 if let Some(model) = w["modelId"].as_str() {
+                    let name = match w["tokenType"].as_str() {
+                        Some(kind) if !kind.is_empty() => format!("{model} {kind}"),
+                        _ => model.into(),
+                    };
                     r.push(
-                        model,
+                        &name,
                         num(&w["remainingFraction"]).map(|n| 100. * (1. - n)),
                         time(&w["resetTime"]),
                     );
@@ -156,14 +174,20 @@ pub(super) fn parse(agent: Agent, v: &Value) -> Reading {
                     if w["disabled"] == true {
                         continue;
                     }
-                    let name = group["name"].as_str().or(w["id"].as_str()).unwrap_or("—");
+                    let group_name = group["name"].as_str().unwrap_or("");
+                    let bucket = w["id"].as_str().or(w["name"].as_str()).unwrap_or("");
+                    let name = if bucket.is_empty() || group_name == bucket {
+                        group_name.into()
+                    } else {
+                        format!("{group_name} {bucket}").trim().to_owned()
+                    };
                     let period = match w["window"].as_str() {
                         Some("weekly") => "7d",
                         Some(s) => s,
-                        None => w["name"].as_str().unwrap_or(""),
+                        None => "",
                     };
                     r.push(
-                        &format!("{name} {period}"),
+                        format!("{name} {period}").trim(),
                         num(&w["remaining_fraction"]).map(|p| 100. * (1. - p)),
                         time(&w["reset_time"]),
                     );
@@ -172,25 +196,23 @@ pub(super) fn parse(agent: Agent, v: &Value) -> Reading {
         }
         Agent::Cursor => {
             let usage = &v["individualUsage"];
-            let plan = if usage["plan"].is_null() || usage["plan"]["enabled"] == false {
-                usage.get("overall").unwrap_or(&v["planUsage"])
-            } else {
-                &usage["plan"]
-            };
             let reset = time(&v["billingCycleEnd"]);
-            if plan["enabled"] != false {
-                r.push(
-                    "Σ",
-                    num(&plan["totalPercentUsed"]).or_else(|| ratio(plan, "limit", "used")),
-                    reset,
-                );
-                r.push("Cursor Models", num(&plan["autoPercentUsed"]), reset);
-                r.push("Other Models", num(&plan["apiPercentUsed"]), reset);
+            // Some accounts return the total and pools in different objects.
+            // An absent pool must not inherit the plan's total.
+            let plans = [&usage["plan"], &usage["overall"], &v["planUsage"]]
+                .into_iter()
+                .filter(|p| p["enabled"] != false);
+            let total = plans
+                .clone()
+                .find_map(|p| num(&p["totalPercentUsed"]).or_else(|| ratio(p, "limit", "used")));
+            r.push("plan", total, reset);
+            for (metric, field) in [("auto", "autoPercentUsed"), ("api", "apiPercentUsed")] {
+                r.push(metric, plans.clone().find_map(|p| num(&p[field])), reset);
             }
             let demand = &usage["onDemand"];
             if demand["enabled"] == true {
                 r.push(
-                    "On-Demand",
+                    "on-demand",
                     ratio(demand, "limit", "used").or_else(|| num(&demand["totalPercentUsed"])),
                     reset,
                 );
@@ -283,8 +305,13 @@ pub(super) fn parse(agent: Agent, v: &Value) -> Reading {
                     _ => continue,
                 };
                 if minutes > 0 {
+                    let kind = match w["type"].as_str() {
+                        Some("TOKENS_LIMIT") => "Tokens",
+                        Some("CREDIT_LIMIT") => "Credits",
+                        _ => "Time",
+                    };
                     r.push(
-                        &duration(minutes),
+                        &format!("{kind} {}", duration(minutes)),
                         ratio(w, "usage", "currentValue").or_else(|| num(&w["percentage"])),
                         time(&w["nextResetTime"]),
                     );
@@ -293,13 +320,23 @@ pub(super) fn parse(agent: Agent, v: &Value) -> Reading {
         }
         Agent::DeepSeek => {
             for b in items(&v["balance_infos"]) {
-                let currency = match b["currency"].as_str() {
-                    Some("CNY") => "¥",
-                    Some("USD") => "$",
+                let (currency, symbol) = match b["currency"].as_str() {
+                    Some("CNY") => ("CNY", "¥"),
+                    Some("USD") => ("USD", "$"),
                     _ => continue,
                 };
-                if let Some(n) = num(&b["total_balance"]) {
-                    r.balances.push((currency, n));
+                for (key, suffix) in [
+                    ("total_balance", ""),
+                    ("granted_balance", " gift"),
+                    ("topped_up_balance", " paid"),
+                ] {
+                    if let Some(amount) = num(&b[key]) {
+                        r.balances.push(Balance {
+                            name: format!("{currency}{suffix}"),
+                            symbol,
+                            amount,
+                        });
+                    }
                 }
             }
         }

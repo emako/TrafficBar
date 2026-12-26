@@ -1,5 +1,5 @@
 use crate::i18n::tr;
-use crate::monitor::quota::Agent;
+use crate::monitor::quota::{Agent, QuotaItem};
 
 /// Built-in taskbar items. The original 13 positions match TrafficMonitor's bit flags.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
@@ -18,7 +18,6 @@ pub enum DisplayItem {
     CpuFreq,
     TodayTraffic,
     DiskSpace(char),
-    Quota(Agent),
 }
 
 const BASE_ITEMS: [DisplayItem; 13] = [
@@ -39,21 +38,18 @@ const BASE_ITEMS: [DisplayItem; 13] = [
 
 // Reserve a stable slot for each letter so mounting a volume never shifts another
 // drive's settings or the plugin indices. The UI filters out unused drive slots.
-const QUOTA_START: usize = BASE_ITEMS.len() + 26;
-pub const BUILTIN_COUNT: usize = QUOTA_START + Agent::ALL.len();
+pub const BUILTIN_COUNT: usize = BASE_ITEMS.len() + 26;
 const _: () = assert!(BUILTIN_COUNT <= 64);
 
 pub fn builtin_items() -> impl Iterator<Item = DisplayItem> {
     BASE_ITEMS
         .into_iter()
         .chain(('A'..='Z').map(DisplayItem::DiskSpace))
-        .chain(Agent::ALL.map(DisplayItem::Quota))
 }
 
 impl DisplayItem {
     fn index(self) -> usize {
         match self {
-            Self::Quota(agent) => QUOTA_START + agent as usize,
             Self::DiskSpace(drive) => BASE_ITEMS.len() + (drive as usize - 'A' as usize),
             _ => BASE_ITEMS.iter().position(|&item| item == self).unwrap(),
         }
@@ -105,9 +101,6 @@ impl DisplayItem {
             DisplayItem::MainBoardTemp => "IDS_MAINBOARD_TEMPERATURE",
             DisplayItem::HddUsage => "IDS_HDD_USAGE",
             DisplayItem::DiskSpace(drive) => return format!("{} ({drive}:)", tr("IDS_DISK_SPACE")),
-            DisplayItem::Quota(agent) => {
-                return format!("{} · {}", agent.name(), tr("IDS_AGENT_QUOTA"));
-            }
             DisplayItem::CpuFreq => "IDS_CPU_FREQ",
             DisplayItem::TodayTraffic => "IDS_TRAFFIC_USED",
         })
@@ -117,7 +110,6 @@ impl DisplayItem {
     pub fn default_label(self) -> String {
         match self {
             DisplayItem::DiskSpace(drive) => format!("{drive}: "),
-            DisplayItem::Quota(agent) => format!("{}: ", agent.name()),
             DisplayItem::Up => "↑: ".into(),
             DisplayItem::Down => "↓: ".into(),
             DisplayItem::TotalSpeed => "↑↓: ".into(),
@@ -144,7 +136,6 @@ impl DisplayItem {
             DisplayItem::MainBoardTemp => "main_board_temp_string",
             DisplayItem::HddUsage => "hdd_string",
             DisplayItem::DiskSpace(drive) => return format!("disk_space_{drive}_string"),
-            DisplayItem::Quota(agent) => return format!("quota_{}_string", agent.id()),
             DisplayItem::TotalSpeed => "total_speed_string",
             DisplayItem::CpuFreq => "cpu_freq_string",
             DisplayItem::TodayTraffic => "today_traffic_string",
@@ -166,6 +157,7 @@ pub enum HardwareItem {
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub enum ItemKey {
     Builtin(DisplayItem),
+    Quota(QuotaItem),
     Plugin(String),
 }
 
@@ -195,12 +187,6 @@ impl DisplayItemSet {
             .collect()
     }
 
-    pub fn agents(self) -> impl Iterator<Item = Agent> {
-        Agent::ALL
-            .into_iter()
-            .filter(move |&a| self.contains(DisplayItem::Quota(a)))
-    }
-
     pub fn contains(&self, item: DisplayItem) -> bool {
         self.0 & (1 << item.index()) != 0
     }
@@ -218,9 +204,10 @@ impl DisplayItemSet {
 
 /// Every taskbar item in default order: built-ins first, then plugin items in load order
 /// (`CPluginManager::AllDisplayItemsWithPlugins`).
-pub fn all_items(plugin_ids: &[String]) -> Vec<ItemKey> {
+pub fn all_items(plugin_ids: &[String], quotas: &[QuotaItem]) -> Vec<ItemKey> {
     builtin_items()
         .map(ItemKey::Builtin)
+        .chain(quotas.iter().cloned().map(ItemKey::Quota))
         .chain(plugin_ids.iter().map(|id| ItemKey::Plugin(id.clone())))
         .collect()
 }
@@ -261,6 +248,30 @@ impl ItemOrder {
         for i in 0..n {
             if !self.order.contains(&i) {
                 self.order.push(i);
+            }
+        }
+    }
+
+    /// Newly discovered model slots are placed before the plugin slots.
+    pub fn extend_quotas(&mut self, quotas: &[QuotaItem], old_count: usize) {
+        for index in &mut self.order {
+            if *index >= (BUILTIN_COUNT + old_count) as i32 {
+                *index += (quotas.len() - old_count) as i32;
+            }
+        }
+        self.insert_quota_details(quotas, old_count);
+    }
+
+    /// Insert new selectors beside their summary, keeping the relative order
+    /// of everything the user already arranged (including plugins).
+    pub fn insert_quota_details(&mut self, quotas: &[QuotaItem], first: usize) {
+        let first = first.max(Agent::ALL.len());
+        for i in (first..quotas.len()).rev() {
+            let index = (BUILTIN_COUNT + i) as i32;
+            self.order.retain(|&v| v != index);
+            let summary = (BUILTIN_COUNT + quotas[i].agent as usize) as i32;
+            if let Some(pos) = self.order.iter().position(|&v| v == summary) {
+                self.order.insert(pos + 1, index);
             }
         }
     }

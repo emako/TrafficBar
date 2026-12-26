@@ -1,4 +1,6 @@
 pub mod ini;
+mod quotas;
+use quotas::QuotaSettings;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -180,6 +182,7 @@ pub struct TaskbarSettings {
 
     pub item_order: ItemOrder,
     pub display_item: DisplayItemSet,
+    pub quotas: QuotaSettings,
     pub plugin_display_item: Vec<String>,
 
     pub show_taskbar_wnd_in_secondary_display: bool,
@@ -253,7 +256,7 @@ impl TaskbarSettings {
 
     pub fn item_color(&self, key: &ItemKey) -> ItemColor {
         if self.specify_each_item_color {
-            self.text_colors.get(key).copied().unwrap_or_default()
+            configured_color(&self.text_colors, key)
         } else {
             let first = self
                 .text_colors
@@ -268,7 +271,13 @@ impl TaskbarSettings {
     }
 
     pub fn label(&self, key: &ItemKey) -> String {
-        self.disp_str.get(key).cloned().unwrap_or_default()
+        self.disp_str
+            .get(key)
+            .cloned()
+            .unwrap_or_else(|| match key {
+                ItemKey::Quota(q) => q.default_label(),
+                _ => String::new(),
+            })
     }
 
     pub fn disk_display(&self, drive: char) -> CapacityDisplay {
@@ -281,6 +290,7 @@ impl TaskbarSettings {
     pub fn is_item_displayed(&self, key: &ItemKey) -> bool {
         match key {
             ItemKey::Builtin(d) => self.display_item.contains(*d),
+            ItemKey::Quota(q) => self.quotas.enabled.contains(q),
             ItemKey::Plugin(id) => self.plugin_display_item.iter().any(|p| p == id),
         }
     }
@@ -288,6 +298,13 @@ impl TaskbarSettings {
     pub fn set_item_displayed(&mut self, key: &ItemKey, on: bool) {
         match key {
             ItemKey::Builtin(d) => self.display_item.set(*d, on),
+            ItemKey::Quota(q) => {
+                if on {
+                    self.quotas.enabled.insert(q.clone());
+                } else {
+                    self.quotas.enabled.remove(q);
+                }
+            }
             ItemKey::Plugin(id) => {
                 self.plugin_display_item.retain(|p| p != id);
                 if on {
@@ -299,7 +316,10 @@ impl TaskbarSettings {
     }
 
     pub fn valid(&mut self) {
-        if self.display_item.is_empty() && self.plugin_display_item.is_empty() {
+        if self.display_item.is_empty()
+            && self.quotas.enabled.is_empty()
+            && self.plugin_display_item.is_empty()
+        {
             self.display_item.set(DisplayItem::Up, true);
         }
         self.item_space = self.item_space.clamp(0, 32);
@@ -561,6 +581,20 @@ fn load_colors(
     map
 }
 
+// A newly discovered model has no slot in older color presets yet.
+pub fn configured_color(colors: &HashMap<ItemKey, ItemColor>, key: &ItemKey) -> ItemColor {
+    colors
+        .get(key)
+        .or_else(|| match key {
+            ItemKey::Quota(q) => colors.get(&ItemKey::Quota(
+                crate::monitor::quota::QuotaItem::new(q.agent, ""),
+            )),
+            _ => None,
+        })
+        .copied()
+        .unwrap_or_default()
+}
+
 fn save_colors(
     ini: &mut Ini,
     section: &str,
@@ -570,7 +604,7 @@ fn save_colors(
 ) {
     let mut s = String::new();
     for item in all {
-        let c = colors.get(item).copied().unwrap_or_default();
+        let c = configured_color(colors, item);
         s.push_str(&format!("{},{},", c.label, c.value));
     }
     ini.set_string(section, key, &s);
@@ -585,7 +619,8 @@ impl Settings {
     ) -> Settings {
         let ini = Ini::load(&config_dir.join("config.ini"));
         let plugin_ids: Vec<String> = plugin_items.iter().map(|(id, _)| id.clone()).collect();
-        let all = all_items(&plugin_ids);
+        let quotas = QuotaSettings::load(&ini);
+        let all = all_items(&plugin_ids, &quotas.items);
         let light = rt.light_theme;
 
         let (dft_back, dft_transparent, dft_status, dft_text) = if light {
@@ -620,8 +655,7 @@ impl Settings {
             .enumerate()
             .filter_map(|(i, key)| {
                 // Plugins followed the last built-in slot in the saved version.
-                if matches!(key, ItemKey::Builtin(DisplayItem::Quota(_))) && i as i32 >= saved_count
-                {
+                if matches!(key, ItemKey::Quota(_)) && i as i32 >= saved_count {
                     return None;
                 }
                 if let ItemKey::Builtin(DisplayItem::DiskSpace(drive)) = key {
@@ -746,11 +780,7 @@ impl Settings {
             drives.push(drive);
         }
         let mut display_item = DisplayItemSet::from_config(bits, &drives);
-        let agents = ini.get_string("task_bar", "quota_agents", "");
         for d in builtin_items() {
-            if let DisplayItem::Quota(agent) = d {
-                display_item.set(d, agents.split(',').any(|id| id.trim() == agent.id()));
-            }
             if let Some(hw) = d.hardware() {
                 if !general.is_hardware_enabled(hw) {
                     display_item.set(d, false);
@@ -800,6 +830,15 @@ impl Settings {
                 ItemKey::Builtin(d),
                 ini.get_string("task_bar", &key, &d.default_label()),
             );
+        }
+        for q in &quotas.items {
+            let key = q.ini_key();
+            if ini.contains("task_bar", &key) {
+                disp_str.insert(
+                    ItemKey::Quota(q.clone()),
+                    ini.get_string("task_bar", &key, ""),
+                );
+            }
         }
         for (id, label) in plugin_items {
             disp_str.insert(
@@ -855,6 +894,7 @@ impl Settings {
                 &saved_indices,
             ),
             display_item,
+            quotas,
             plugin_display_item: ini
                 .get_string("task_bar", "plugin_display_item", "")
                 .split(',')
@@ -900,6 +940,10 @@ impl Settings {
             ),
             enable_colorful_emoji: ini.get_bool("task_bar", "enable_colorful_emoji", true),
         };
+        taskbar.item_order.insert_quota_details(
+            &taskbar.quotas.items,
+            (saved_count.max(0) as usize).saturating_sub(BUILTIN_COUNT),
+        );
         taskbar.text_colors = std::mem::take(&mut text_colors);
         if taskbar.is_transparent(rt) {
             transparent_color_convert(&mut taskbar.back_color);
@@ -952,7 +996,7 @@ impl Settings {
 
     pub fn save(&self, plugin_ids: &[String]) -> bool {
         let mut ini = Ini::load(&self.config_path());
-        let all = all_items(plugin_ids);
+        let all = all_items(plugin_ids, &self.taskbar.quotas.items);
         let g = &self.general;
         ini.set_bool(
             "general",
@@ -1068,15 +1112,12 @@ impl Settings {
         );
         ini.set_int("task_bar", "tbar_display_item", t.display_item.base_bits());
         ini.set_string("task_bar", "disk_drives", &t.display_item.drives());
-        ini.set_string(
-            "task_bar",
-            "quota_agents",
-            &t.display_item
-                .agents()
-                .map(|a| a.id())
-                .collect::<Vec<_>>()
-                .join(","),
-        );
+        t.quotas.save(&mut ini);
+        for q in &t.quotas.items {
+            if let Some(label) = t.disp_str.get(&ItemKey::Quota(q.clone())) {
+                ini.set_string("task_bar", &q.ini_key(), label);
+            }
+        }
         ini.set_bool("task_bar", "quota_remaining", t.quota_remaining);
         ini.set_string("task_bar", "font_name", &t.font.name);
         ini.set_int("task_bar", "font_size", t.font.size);
@@ -1167,7 +1208,11 @@ impl Settings {
         );
         ini.set_int("task_bar", "dark_default_style", t.dark_default_style);
         ini.set_int("task_bar", "light_default_style", t.light_default_style);
-        ini.set_int("task_bar", "builtin_count", BUILTIN_COUNT as i32);
+        ini.set_int(
+            "task_bar",
+            "builtin_count",
+            (BUILTIN_COUNT + t.quotas.items.len()) as i32,
+        );
         ini.set_string("task_bar", "item_order", &t.item_order.to_string());
         ini.set_string(
             "task_bar",
@@ -1489,7 +1534,7 @@ mod tests {
 
     #[test]
     fn quota_items_preserve_v125_plugin_indices_and_round_trip() {
-        use crate::monitor::quota::Agent;
+        use crate::monitor::quota::{Agent, QuotaItem};
         let dir = std::env::temp_dir().join(format!("TrafficBar-quotas-{}", std::process::id()));
         std::fs::create_dir(&dir).unwrap();
         let path = dir.join("config.ini");
@@ -1504,14 +1549,14 @@ mod tests {
         let plugins = [("plugin".into(), "Label".into())];
         let ids = ["plugin".into()];
         let plugin = ItemKey::Plugin("plugin".into());
-        let all = all_items(&ids);
         let mut settings = Settings::load(dir.clone(), false, &plugins, &runtime());
         let t = &mut settings.taskbar;
+        let all = all_items(&ids, &t.quotas.items);
         assert_eq!(t.item_order.ordered(&all)[0], plugin);
         assert_eq!(t.text_colors[&plugin].value, 42);
-        assert_eq!(t.display_item.agents().count(), 0);
+        assert_eq!(t.quotas.agents().count(), 0);
         for agent in Agent::ALL {
-            t.display_item.set(DisplayItem::Quota(agent), true);
+            t.set_item_displayed(&ItemKey::Quota(QuotaItem::new(agent, "")), true);
         }
         t.quota_remaining = true;
         assert!(settings.save(&ids));
@@ -1519,18 +1564,93 @@ mod tests {
         std::fs::remove_file(path).unwrap();
         std::fs::remove_dir(dir).unwrap();
         assert!(loaded.quota_remaining);
-        assert_eq!(loaded.display_item.agents().collect::<Vec<_>>(), Agent::ALL);
+        assert_eq!(loaded.quotas.agents().collect::<Vec<_>>(), Agent::ALL);
         assert_eq!(loaded.item_order.ordered(&all)[0], plugin);
         assert_eq!(loaded.text_colors[&plugin].value, 42);
         assert_eq!(loaded.display_item.drives(), "");
         assert_eq!(
-            item_value_text(
-                DisplayItem::Quota(Agent::Codex),
-                &Snapshot::default(),
-                &loaded
-            ),
-            "--"
+            QuotaItem::new(Agent::Codex, "")
+                .percent(&Snapshot::default().quotas, loaded.quota_remaining),
+            None
         );
+    }
+
+    #[test]
+    fn quota_details_keep_order_colors_and_polling_without_summary() {
+        use crate::monitor::quota::{Agent, QuotaItem};
+        let dir = std::env::temp_dir().join(format!("TrafficBar-details-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("config.ini");
+        let colors = "1,2,".repeat(52) + "41,42,";
+        std::fs::write(&path,format!(
+            "[task_bar]\nbuiltin_count=52\nitem_order=52,46,0\ntbar_display_item=0\nquota_agents=cursor\nquota_cursor_string=C\n\
+             task_bar_text_color={colors}\n[taskbar_default_style]\ndefault1_text_color={colors}\n"
+        )).unwrap();
+        let plugins = [("plugin".into(), "Label".into())];
+        let ids = ["plugin".into()];
+        let plugin = ItemKey::Plugin("plugin".into());
+        let mut settings = Settings::load(dir.clone(), false, &plugins, &runtime());
+        let t = &mut settings.taskbar;
+        let summary = ItemKey::Quota(QuotaItem::new(Agent::Cursor, ""));
+        let auto = ItemKey::Quota(QuotaItem::new(Agent::Cursor, "auto"));
+        let api = ItemKey::Quota(QuotaItem::new(Agent::Cursor, "api"));
+        let plan = ItemKey::Quota(QuotaItem::new(Agent::Cursor, "plan"));
+        let all = all_items(&ids, &t.quotas.items);
+        assert_eq!(
+            &t.item_order.ordered(&all)[..5],
+            &[
+                plugin.clone(),
+                summary.clone(),
+                plan,
+                auto.clone(),
+                api.clone()
+            ]
+        );
+        assert_eq!(t.label(&summary), "C");
+        assert!(t.is_item_displayed(&summary));
+        assert!(!t.is_item_displayed(&api));
+        t.set_item_displayed(&summary, false);
+        t.set_item_displayed(&api, true);
+        t.set_item_displayed(&auto, true);
+        t.valid();
+        assert!(t.display_item.is_empty());
+        assert_eq!(t.quotas.agents().collect::<Vec<_>>(), [Agent::Cursor]);
+        let old_count = t.quotas.items.len();
+        let model = QuotaItem::new(Agent::Gemini, r#"a"b=c,\d"#);
+        t.quotas.items.push(model.clone());
+        t.item_order.extend_quotas(&t.quotas.items, old_count);
+        let model = ItemKey::Quota(model);
+        t.set_item_displayed(&model, true);
+        t.item_order.order.swap(3, 4);
+        t.disp_str.insert(api.clone(), "A".into());
+        t.disp_str.insert(model.clone(), "M".into());
+        t.text_colors.insert(
+            api.clone(),
+            ItemColor {
+                label: 55,
+                value: 56,
+            },
+        );
+        assert!(settings.save(&ids));
+        let loaded = Settings::load(dir.clone(), false, &plugins, &runtime());
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+        assert_eq!(loaded.styles[0].text_colors[&plugin].value, 42);
+        let t = loaded.taskbar;
+        assert_eq!(t.quotas, settings.taskbar.quotas);
+        assert_eq!(t.item_order, settings.taskbar.item_order);
+        assert_eq!(
+            t.item_order.ordered(&all_items(&ids, &t.quotas.items))[0],
+            plugin
+        );
+        assert_eq!(t.label(&api), "A");
+        assert_eq!(t.label(&model), "M");
+        assert_eq!(t.text_colors[&model].value, 2);
+        assert_eq!(t.text_colors[&api].value, 56);
+        assert_eq!(t.text_colors[&plugin].value, 42);
+        assert!(!t.is_item_displayed(&summary));
+        assert!(t.is_item_displayed(&api) && t.is_item_displayed(&model));
+        assert!(t.display_item.is_empty());
     }
 
     #[test]
@@ -1598,9 +1718,9 @@ mod tests {
         let plugins = [("plugin".into(), "Label".into())];
         let plugin = ItemKey::Plugin("plugin".into());
         let ids = ["plugin".into()];
-        let all = all_items(&ids);
         let mut settings = Settings::load(dir.clone(), false, &plugins, &runtime());
         let t = &mut settings.taskbar;
+        let all = all_items(&ids, &t.quotas.items);
         assert_eq!(t.item_order.ordered(&all)[0], plugin);
         assert_eq!(t.text_colors[&plugin].label, 31);
         assert_eq!(settings.styles[0].text_colors[&plugin].value, 32);
@@ -1640,12 +1760,12 @@ mod tests {
         .unwrap();
         let plugins = [("plugin".into(), "Label".into())];
         let ids = ["plugin".into()];
-        let all = all_items(&ids);
         let plugin = ItemKey::Plugin("plugin".into());
         let c = ItemKey::Builtin(DisplayItem::DiskSpace('C'));
         let d = ItemKey::Builtin(DisplayItem::DiskSpace('D'));
         let mut settings = Settings::load(dir.clone(), false, &plugins, &runtime());
         let t = &mut settings.taskbar;
+        let all = all_items(&ids, &t.quotas.items);
         assert!(!t.is_item_displayed(&c));
         assert!(t.is_item_displayed(&d));
         assert_eq!(t.label(&d), "Data");

@@ -1,5 +1,7 @@
 //! Agent quota is opt-in. Only normalized readings cross the worker boundary.
 mod access;
+mod item;
+pub use item::QuotaItem;
 mod providers;
 #[cfg(test)]
 mod tests;
@@ -74,34 +76,81 @@ impl Agent {
 struct Window {
     name: String,
     used: i32,
+    supplemental: bool,
     reset: Option<i64>,
+}
+
+#[derive(Debug, Clone)]
+struct Balance {
+    name: String,
+    symbol: &'static str,
+    amount: f64,
 }
 
 #[derive(Default, Debug, Clone)]
 pub struct Reading {
     windows: Vec<Window>,
-    balances: Vec<(&'static str, f64)>,
+    balances: Vec<Balance>,
 }
 
 impl Reading {
     fn push(&mut self, name: &str, used: Option<f64>, reset: Option<i64>) {
-        if let Some(p) = used.filter(|p| p.is_finite()) {
+        self.add_window(name, used, reset, false);
+    }
+
+    fn add_window(
+        &mut self,
+        name: &str,
+        used: Option<f64>,
+        reset: Option<i64>,
+        supplemental: bool,
+    ) {
+        let name: String = name.chars().filter(|c| !c.is_control()).collect();
+        if let Some(p) =
+            used.filter(|p| p.is_finite() && !name.trim().is_empty() && name.len() <= 512)
+        {
             self.windows.push(Window {
-                name: name.chars().filter(|c| !c.is_control()).take(48).collect(),
+                name,
+                supplemental,
                 used: p.clamp(0., 100.).round() as i32,
                 reset,
             });
         }
     }
 
-    // The most consumed window determines when the next limit will be hit.
-    pub fn percent(&self, remaining: bool) -> Option<i32> {
-        let used = self.windows.iter().map(|w| w.used).max()?;
+    // Separate allowances (e.g. code review) should not dominate an
+    // existing plan summary. Use them only if no plan windows are available.
+    fn push_extra(&mut self, name: &str, used: Option<f64>, reset: Option<i64>) {
+        self.add_window(name, used, reset, true);
+    }
+
+    pub fn metrics(&self) -> impl Iterator<Item = &str> {
+        self.windows
+            .iter()
+            .map(|w| w.name.as_str())
+            .chain(self.balances.iter().map(|b| b.name.as_str()))
+    }
+
+    // An empty selector is the original summary. Never substitute another
+    // window when a specific model is missing or has just reset.
+    pub fn percent(&self, metric: &str, remaining: bool) -> Option<i32> {
+        let used = self
+            .windows
+            .iter()
+            .filter(|w| metric.is_empty() || w.name == metric)
+            .max_by_key(|w| (!w.supplemental, w.used))?
+            .used;
         Some(if remaining { 100 - used } else { used })
     }
 
-    pub fn balance(&self) -> Option<String> {
-        let &(symbol, amount) = self.balances.first()?;
+    pub fn balance(&self, metric: &str) -> Option<String> {
+        let Balance { symbol, amount, .. } = self.balances.iter().find(|b| {
+            if metric.is_empty() {
+                b.name == "CNY" || b.name == "USD"
+            } else {
+                b.name == metric
+            }
+        })?;
         Some(if amount.abs() >= 100000. {
             format!("{symbol}{amount:.1e}")
         } else {
@@ -126,16 +175,22 @@ impl Reading {
             lines.push(format!(
                 "{} · {}  {} {}%{}",
                 agent.name(),
-                w.name,
+                item::metric_label(agent, &w.name),
                 label,
                 p,
                 reset
             ));
         }
-        for (symbol, amount) in &self.balances {
+        for Balance {
+            name,
+            symbol,
+            amount,
+        } in &self.balances
+        {
             lines.push(format!(
-                "{} · {} {symbol}{amount:.2}",
+                "{} · {}  {} {symbol}{amount:.2}",
                 agent.name(),
+                item::metric_label(agent, name),
                 tr("IDS_QUOTA_REMAINING")
             ));
         }

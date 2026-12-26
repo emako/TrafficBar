@@ -9,8 +9,9 @@ use gpui_component::{ActiveTheme, h_flex, scroll::ScrollableElement, v_flex};
 use super::Slot;
 use super::common::{self, button, footer, primary_button};
 use crate::config::TaskbarSettings;
-use crate::display_item::{DisplayItem, ItemKey, ItemOrder, all_items};
+use crate::display_item::{BUILTIN_COUNT, DisplayItem, ItemKey, ItemOrder, all_items};
 use crate::i18n::{tr, tr_plain};
+use crate::monitor::quota::QuotaItem;
 use crate::state;
 
 /// Keep selected drives configurable even while the volume is offline.
@@ -37,6 +38,8 @@ pub struct OrderEntry {
 #[derive(Clone)]
 pub struct ItemOrderModel {
     pub entries: Vec<OrderEntry>,
+    quotas: Vec<QuotaItem>,
+    order: ItemOrder,
     pub selected: Option<usize>,
 }
 
@@ -55,10 +58,14 @@ impl ItemOrderModel {
                     .collect::<Vec<_>>(),
             )
         });
-        let all = all_items(&ids);
+        let mut quotas = t.quotas.clone();
+        state::with(|s| quotas.discover(&s.snapshot.quotas));
+        let all = all_items(&ids, &quotas.items);
+        let mut order = t.item_order.clone();
+        order.extend_quotas(&quotas.items, t.quotas.items.len());
         let drives = available_drives(t);
         let mut entries = Vec::new();
-        for i in &t.item_order.order {
+        for i in &order.order {
             let Some(key) = all.get(*i as usize) else {
                 continue;
             };
@@ -70,6 +77,7 @@ impl ItemOrderModel {
                     continue;
                 }
                 ItemKey::Builtin(d) => d.name(),
+                ItemKey::Quota(q) => q.name(),
                 ItemKey::Plugin(id) => names
                     .iter()
                     .find(|(pid, _)| pid == id)
@@ -85,6 +93,8 @@ impl ItemOrderModel {
         }
         ItemOrderModel {
             entries,
+            quotas: quotas.items,
+            order,
             selected: None,
         }
     }
@@ -104,7 +114,10 @@ impl ItemOrderModel {
     }
 
     pub fn restore_default(&mut self) {
-        self.entries.sort_by_key(|e| e.index);
+        self.entries.sort_by_key(|e| match &e.key {
+            ItemKey::Quota(q) => (BUILTIN_COUNT as i32 + q.agent as i32, e.index),
+            _ => (e.index, 0),
+        });
     }
 
     pub fn toggle(&mut self, i: usize, on: bool) {
@@ -113,15 +126,15 @@ impl ItemOrderModel {
         }
     }
 
-    pub fn apply_to(&self, t: &mut TaskbarSettings, all_count: usize) {
+    pub fn apply_to(&self, t: &mut TaskbarSettings) {
+        t.quotas.items.clone_from(&self.quotas);
         let mut order: Vec<i32> = self.entries.iter().map(|e| e.index).collect();
-        for i in &t.item_order.order {
+        for i in &self.order.order {
             if !order.contains(i) {
                 order.push(*i);
             }
         }
         t.item_order = ItemOrder { order };
-        t.item_order.normalize(all_count);
         for e in &self.entries {
             t.set_item_displayed(&e.key, e.checked);
         }
@@ -157,6 +170,10 @@ impl ItemOrderModel {
                     .py_1()
                     .gap_2()
                     .items_center()
+                    .when(
+                        matches!(&e.key, ItemKey::Quota(q) if !q.metric.is_empty()),
+                        |d| d.pl_5(),
+                    )
                     .when(selected, |d| d.bg(cx.theme().accent))
                     .on_click(move |_, window, cx| up(window, cx, &|m| m.selected = Some(i)))
                     .child(common::check(
@@ -214,7 +231,7 @@ pub fn hardware_filter(general: &crate::config::GeneralSettings) -> impl Fn(&Ite
             .hardware()
             .map(|hw| general.is_hardware_enabled(hw))
             .unwrap_or(true),
-        ItemKey::Plugin(_) => true,
+        ItemKey::Quota(_) | ItemKey::Plugin(_) => true,
     }
 }
 
@@ -243,9 +260,7 @@ impl Render for DisplaySettingsView {
                         if let Some(v) = ok_view.upgrade() {
                             let model = v.read(cx).model.clone();
                             let mut settings = state::with(|s| s.settings.clone());
-                            let count = state::with(|s| s.plugins.item_ids().len())
-                                + crate::display_item::BUILTIN_COUNT;
-                            model.apply_to(&mut settings.taskbar, count);
+                            model.apply_to(&mut settings.taskbar);
                             crate::app::apply_settings(settings);
                         }
                         window.remove_window();

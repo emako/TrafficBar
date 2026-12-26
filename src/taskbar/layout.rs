@@ -77,6 +77,7 @@ impl Context<'_> {
                     format::item_value_text(*d, self.snapshot, self.settings)
                 }
             }
+            ItemKey::Quota(q) => format::quota_value_text(q, self.snapshot, self.settings),
             ItemKey::Plugin(id) => match self.plugins.item(id) {
                 Some(item) => {
                     let v = self.plugins.value_text(item);
@@ -94,6 +95,10 @@ impl Context<'_> {
     fn sample_text(&self, key: &ItemKey) -> String {
         match key {
             ItemKey::Builtin(d) => format::item_sample_text(*d, self.snapshot, self.settings),
+            ItemKey::Quota(q) if q.agent == crate::monitor::quota::Agent::DeepSeek => {
+                "¥88888.88".into()
+            }
+            ItemKey::Quota(_) => format::usage_to_string(100, self.settings),
             ItemKey::Plugin(id) => match self.plugins.item(id) {
                 Some(item) => {
                     let s = self.plugins.sample_text(item);
@@ -110,7 +115,7 @@ impl Context<'_> {
 
     fn is_displayed(&self, key: &ItemKey) -> bool {
         match key {
-            ItemKey::Builtin(_) => self.settings.is_item_displayed(key),
+            ItemKey::Builtin(_) | ItemKey::Quota(_) => self.settings.is_item_displayed(key),
             ItemKey::Plugin(id) => {
                 self.settings.is_item_displayed(key) && self.plugins.item(id).is_some()
             }
@@ -122,7 +127,7 @@ pub fn calculate(dev: &Devices, font: &Font, ctx: &Context) -> Layout {
     let s = ctx.settings;
     let horizontal_arrange = s.horizontal_arrange && ctx.on_top_or_bottom;
     let plugin_ids = ctx.plugins.item_ids();
-    let all = all_items(&plugin_ids);
+    let all = all_items(&plugin_ids, &s.quotas.items);
     let ordered = s.item_order.ordered(&all);
 
     let mut items: Vec<ItemLayout> = ordered
@@ -370,10 +375,6 @@ pub fn draw(frame: &Frame, layout: &Layout, ctx: &Context, graphs: &mut GraphHis
                     DisplayItem::MainBoardTemp => Some(snap.main_board_temperature as i32),
                     DisplayItem::HddUsage => Some(snap.hdd_usage),
                     DisplayItem::DiskSpace(drive) => snap.disk_space(*drive).map(|v| v.usage()),
-                    DisplayItem::Quota(agent) => snap
-                        .quotas
-                        .get(agent)
-                        .and_then(|q| q.percent(s.quota_remaining)),
                     DisplayItem::Up => Some(netspeed_percent(snap.out_speed, s)),
                     DisplayItem::Down => Some(netspeed_percent(snap.in_speed, s)),
                     DisplayItem::TotalSpeed => {
@@ -388,6 +389,13 @@ pub fn draw(frame: &Frame, layout: &Layout, ctx: &Context, graphs: &mut GraphHis
                 };
                 if enabled && !ctx.admin_blocked(*d) {
                     v
+                } else {
+                    None
+                }
+            }
+            ItemKey::Quota(q) => {
+                if s.show_status_bar {
+                    q.percent(&ctx.snapshot.quotas, s.quota_remaining)
                 } else {
                     None
                 }

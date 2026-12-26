@@ -418,7 +418,9 @@ fn cursor() -> Option<Value> {
         ] {
             if let Some(v) = http::request(url, "TrafficBar", &headers, body)
                 .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-                && providers::parse(Agent::Cursor, &v).percent(false).is_some()
+                && providers::parse(Agent::Cursor, &v)
+                    .percent("", false)
+                    .is_some()
             {
                 return Some(v);
             }

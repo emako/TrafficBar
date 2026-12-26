@@ -26,7 +26,7 @@ use crate::config::{
     CapacityDisplay, DoubleClickAction, MONITOR_TIME_SPAN_MAX, MONITOR_TIME_SPAN_MIN,
     MemoryCleanTrigger, Runtime, Settings, SpeedUnit,
 };
-use crate::display_item::{BUILTIN_COUNT, DisplayItem, HardwareItem, ItemKey, all_items};
+use crate::display_item::{DisplayItem, HardwareItem, ItemKey, all_items};
 use crate::i18n::{tr, tr_plain};
 use crate::monitor::hardware::HardwareState;
 use crate::state;
@@ -65,12 +65,13 @@ fn item_names(t: &crate::config::TaskbarSettings) -> Vec<(ItemKey, String)> {
     let drives = available_drives(t);
     state::with(|s| {
         let ids = s.plugins.item_ids();
-        all_items(&ids)
+        all_items(&ids, &t.quotas.items)
             .into_iter()
             .filter(|k| !matches!(k, ItemKey::Builtin(DisplayItem::DiskSpace(d)) if !drives.contains(d)))
             .map(|k| {
                 let name = match &k {
                     ItemKey::Builtin(d) => d.name(),
+                    ItemKey::Quota(q) => q.name(),
                     ItemKey::Plugin(id) => s
                         .plugins
                         .item(id)
@@ -1943,13 +1944,7 @@ impl OptionsView {
     fn open_item_colors(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.item_colors.clear();
         for (key, name) in item_names(&self.draft.taskbar) {
-            let c = self
-                .draft
-                .taskbar
-                .text_colors
-                .get(&key)
-                .copied()
-                .unwrap_or_default();
+            let c = crate::config::configured_color(&self.draft.taskbar.text_colors, &key);
             let l = cx.new(|cx| {
                 ColorPickerState::new(window, cx).default_value(colorref_to_hsla(c.label))
             });
@@ -2061,6 +2056,7 @@ impl OptionsView {
                                     for (key, _, input) in &s.disp_inputs {
                                         let text = match key {
                                             ItemKey::Builtin(d) => d.default_label(),
+                                            ItemKey::Quota(q) => q.default_label(),
                                             ItemKey::Plugin(id) => plugin_defaults
                                                 .iter()
                                                 .find(|p| &p.0 == id)
@@ -2120,9 +2116,7 @@ impl OptionsView {
                 .on_ok(move |_, w, cx| {
                     Self::update(&me_ok, w, cx, |s, _, _| {
                         if let Some(m) = s.order_model.take() {
-                            let count =
-                                state::with(|st| st.plugins.item_ids().len()) + BUILTIN_COUNT;
-                            m.apply_to(&mut s.draft.taskbar, count);
+                            m.apply_to(&mut s.draft.taskbar);
                         }
                     });
                     true
