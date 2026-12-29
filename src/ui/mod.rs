@@ -74,7 +74,7 @@ pub fn run() {
             cx.spawn(async move |cx| {
                 while let Some(cmd) = rx.next().await {
                     let quit = matches!(cmd, UiCommand::Quit);
-                    let _ = cx.update(|cx| handle(cmd, cx));
+                    update_ui(cx, |cx| handle(cmd, cx));
                     if quit {
                         break;
                     }
@@ -82,6 +82,14 @@ pub fn run() {
             })
             .detach();
         });
+}
+
+fn update_ui(cx: &mut gpui::AsyncApp, update: impl FnOnce(&mut App) -> Option<tooltip::Placement>) {
+    // SetWindowPos sends WM_SIZE/WM_MOVE synchronously. GPUI's callbacks need to
+    // borrow App again or the viewport can stay at the hidden window's size.
+    if let Ok(Some(placement)) = cx.update(update) {
+        placement.apply();
+    }
 }
 
 fn setup_theme(cx: &mut App) {
@@ -112,7 +120,7 @@ fn setup_theme(cx: &mut App) {
     }
 }
 
-fn handle(cmd: UiCommand, cx: &mut App) {
+fn handle(cmd: UiCommand, cx: &mut App) -> Option<tooltip::Placement> {
     match cmd {
         UiCommand::OpenOptions(tab) => options::open(tab, cx),
         UiCommand::OpenNetworkInfo => network_info::open(cx),
@@ -135,11 +143,12 @@ fn handle(cmd: UiCommand, cx: &mut App) {
             cx.refresh_windows();
         }
         UiCommand::CheckUpdate { silent } => update::check(silent, cx),
-        UiCommand::ShowTooltip => tooltip::show(cx),
+        UiCommand::ShowTooltip => return tooltip::show(cx),
         UiCommand::HideTooltip => tooltip::hide(),
         UiCommand::Refresh => {
-            tooltip::refresh(cx);
+            let placement = tooltip::refresh(cx);
             cx.refresh_windows();
+            return placement;
         }
         UiCommand::ThemeChanged => {
             setup_theme(cx);
@@ -168,6 +177,7 @@ fn handle(cmd: UiCommand, cx: &mut App) {
             cx.quit();
         }
     }
+    None
 }
 
 fn prune(cx: &mut App) {

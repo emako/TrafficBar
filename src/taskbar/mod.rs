@@ -86,15 +86,6 @@ fn with_devices<R>(f: impl FnOnce(&Devices) -> R) -> Option<R> {
     })
 }
 
-/// Width in pixels of each line drawn with `font_name` at `size_px`.
-pub fn measure_lines(font_name: &str, size_px: f32, lines: &[String]) -> Vec<i32> {
-    with_devices(|dev| match Font::from_px(dev, font_name, size_px) {
-        Ok(font) => lines.iter().map(|l| font.text_width(dev, l)).collect(),
-        Err(_) => Vec::new(),
-    })
-    .unwrap_or_default()
-}
-
 fn reset_devices() {
     DEVICES.with(|d| *d.borrow_mut() = None);
 }

@@ -29,9 +29,7 @@ struct Tip {
     handle: WindowHandle<Root>,
     view: gpui::Entity<TooltipView>,
     hwnd: isize,
-    visible: bool,
-    anchor: (i32, i32),
-    lines: Vec<String>,
+    anchor: Option<(i32, i32)>,
 }
 
 thread_local! {
@@ -54,6 +52,7 @@ impl Render for TooltipView {
             .border_1()
             .border_color(theme.border)
             .text_size(px(FONT_PX))
+            .whitespace_nowrap()
             .children(self.lines.iter().map(|l| {
                 div()
                     .h(px(LINE_PX))
@@ -270,24 +269,45 @@ pub fn ensure_window(cx: &mut App) -> bool {
             handle,
             view,
             hwnd,
-            visible: false,
-            anchor: (0, 0),
-            lines: Vec::new(),
+            anchor: None,
         })
     });
     true
 }
 
-fn place(hwnd: HWND, anchor: (i32, i32), lines: &[String]) {
-    let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96) as f32;
-    let scale = dpi / 96.0;
-    let font = crate::i18n::default_font();
-    let widths = crate::taskbar::measure_lines(&font, FONT_PX * scale, lines);
-    let text_w = widths.into_iter().max().unwrap_or(100) as f32;
-    let w = (text_w + (PAD_PX * 2.0 + 10.0) * scale).ceil() as i32;
-    // py is PAD_PX/2 on each side and the border is 1px. The popup client area still
-    // comes out a few pixels short, which clips the bottom padding, so keep some slack.
-    let h = ((lines.len().max(1) as f32 * LINE_PX + PAD_PX + 2.0 + 8.0) * scale).ceil() as i32;
+pub(super) struct Placement {
+    hwnd: HWND,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+}
+
+impl Placement {
+    pub(super) fn apply(self) {
+        unsafe {
+            let _ = SetWindowPos(
+                self.hwnd,
+                Some(HWND_TOPMOST),
+                self.x,
+                self.y,
+                self.w,
+                self.h,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+        }
+    }
+}
+
+fn placement(
+    window: &Window,
+    cx: &App,
+    hwnd: HWND,
+    anchor: (i32, i32),
+    lines: &[String],
+) -> Option<Placement> {
+    let mut outer = RECT::default();
+    let mut client = RECT::default();
     let mut mi = MONITORINFO {
         cbSize: std::mem::size_of::<MONITORINFO>() as u32,
         ..Default::default()
@@ -300,9 +320,41 @@ fn place(hwnd: HWND, anchor: (i32, i32), lines: &[String]) {
             },
             MONITOR_DEFAULTTONEAREST,
         );
-        let _ = GetMonitorInfoW(mon, &mut mi);
+        if !GetMonitorInfoW(mon, &mut mi).as_bool() {
+            return None;
+        }
+        GetWindowRect(hwnd, &mut outer).ok()?;
+        GetClientRect(hwnd, &mut client).ok()?;
     }
     let area: RECT = mi.rcMonitor;
+    let window_dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
+    let target_dpi = crate::win::dpi_from_rect(&area).unwrap_or(window_dpi) as f32;
+    let scale = target_dpi / 96.0;
+    // Use the same font metrics as TooltipView, including fallback glyphs.
+    let style = gpui::TextStyle {
+        font_family: cx.theme().font_family.clone(),
+        ..Default::default()
+    };
+    let text_w = lines
+        .iter()
+        .map(|line| {
+            let run = style.to_run(line.len());
+            window
+                .text_system()
+                .layout_line(line, px(FONT_PX), &[run], None)
+                .width
+        })
+        .max()
+        .unwrap_or(px(0.));
+    // SetWindowPos takes outer dimensions. Even a GPUI popup has a non-client
+    // frame, which would otherwise take space away from the longest line.
+    let frame_scale = target_dpi / window_dpi as f32;
+    let frame_w = (outer.right - outer.left - client.right) as f32 * frame_scale;
+    let frame_h = (outer.bottom - outer.top - client.bottom) as f32 * frame_scale;
+    let content_w = f32::from(text_w).ceil() + PAD_PX * 2.0 + 2.0;
+    let content_h = lines.len().max(1) as f32 * LINE_PX + PAD_PX + 2.0;
+    let w = (content_w * scale + frame_w).ceil() as i32;
+    let h = (content_h * scale + frame_h).ceil() as i32;
     let mut x = anchor.0;
     let mut y = anchor.1 + (20.0 * scale) as i32;
     if y + h > area.bottom {
@@ -313,72 +365,48 @@ fn place(hwnd: HWND, anchor: (i32, i32), lines: &[String]) {
     }
     x = x.max(area.left);
     y = y.max(area.top);
-    unsafe {
-        let _ = SetWindowPos(
-            hwnd,
-            Some(HWND_TOPMOST),
-            x,
-            y,
-            w,
-            h,
-            SWP_NOACTIVATE | SWP_SHOWWINDOW,
-        );
+    if unsafe { IsWindowVisible(hwnd).as_bool() }
+        && (outer.left, outer.top, outer.right, outer.bottom) == (x, y, x + w, y + h)
+    {
+        return None;
     }
+    Some(Placement { hwnd, x, y, w, h })
 }
 
-pub fn show(cx: &mut App) {
+pub(super) fn show(cx: &mut App) -> Option<Placement> {
     if !ensure_window(cx) {
-        return;
+        return None;
     }
     // ShowTooltip is async; the hover may have ended before dispatch.
-    let Some(POINT { x, y }) = crate::taskbar::check_hover() else {
-        return;
-    };
-    let lines = tip_lines();
-    let info = TIP.with(|t| {
-        let mut t = t.borrow_mut();
-        let tip = t.as_mut()?;
-        tip.visible = true;
-        tip.anchor = (x, y);
-        tip.lines = lines.clone();
-        Some((tip.view.clone(), tip.hwnd))
-    });
-    let Some((view, hwnd)) = info else { return };
-    view.update(cx, |v, cx| {
-        v.lines = lines.clone();
-        cx.notify();
-    });
-    place(HWND(hwnd as *mut _), (x, y), &lines);
+    let POINT { x, y } = crate::taskbar::check_hover()?;
+    show_at(cx, (x, y), tip_lines())
 }
 
-pub fn refresh(cx: &mut App) {
-    let info = TIP.with(|t| {
-        let t = t.borrow();
-        let tip = t.as_ref()?;
-        tip.visible
-            .then(|| (tip.view.clone(), tip.hwnd, tip.anchor, tip.lines.clone()))
-    });
-    let Some((view, hwnd, anchor, old)) = info else {
-        return;
-    };
-    let lines = tip_lines();
-    if lines != old {
-        let resize = lines.len() != old.len()
-            || lines.iter().map(|l| l.chars().count()).max()
-                != old.iter().map(|l| l.chars().count()).max();
-        TIP.with(|t| {
-            if let Some(tip) = t.borrow_mut().as_mut() {
-                tip.lines = lines.clone();
-            }
-        });
-        view.update(cx, |v, cx| {
-            v.lines = lines.clone();
-            cx.notify();
-        });
-        if resize {
-            place(HWND(hwnd as *mut _), anchor, &lines);
+fn show_at(cx: &mut App, anchor: (i32, i32), lines: Vec<String>) -> Option<Placement> {
+    let (view, handle, hwnd) = TIP.with(|t| {
+        let mut t = t.borrow_mut();
+        let tip = t.as_mut()?;
+        if tip.anchor == Some(anchor) && tip.view.read(cx).lines == lines {
+            return None;
         }
-    }
+        tip.anchor = Some(anchor);
+        Some((tip.view.clone(), tip.handle, HWND(tip.hwnd as *mut _)))
+    })?;
+    let placement = handle
+        .update(cx, |_, window, cx| {
+            placement(window, cx, hwnd, anchor, &lines)
+        })
+        .ok()?;
+    view.update(cx, |v, cx| {
+        v.lines = lines;
+        cx.notify();
+    });
+    placement
+}
+
+pub(super) fn refresh(cx: &mut App) -> Option<Placement> {
+    let anchor = TIP.with(|t| t.borrow().as_ref()?.anchor)?;
+    show_at(cx, anchor, tip_lines())
 }
 
 pub fn hide() {
@@ -387,8 +415,7 @@ pub fn hide() {
             // Only HideWindow when we actually showed the tip. Calling
             // ShowWindow(SW_HIDE) as the process's first ShowWindow lets
             // STARTUPINFO force SW_SHOWNORMAL and pops the blank keep-alive.
-            if tip.visible {
-                tip.visible = false;
+            if tip.anchor.take().is_some() {
                 unsafe {
                     let _ = ShowWindow(HWND(tip.hwnd as *mut _), SW_HIDE);
                 }
@@ -401,4 +428,85 @@ pub fn destroy(cx: &mut App) {
     if let Some(tip) = TIP.with(|t| t.borrow_mut().take()) {
         let _ = tip.handle.update(cx, |_, window, _| window.remove_window());
     }
+}
+
+#[test]
+#[ignore = "requires an interactive Windows desktop"]
+fn first_tooltip_frame() {
+    fn measure(
+        cx: &mut gpui::AsyncApp,
+        handle: WindowHandle<Root>,
+        hwnd: HWND,
+        lines: Vec<String>,
+    ) -> ((i32, i32), (i32, i32)) {
+        super::update_ui(cx, |cx| show_at(cx, (50, 40), lines));
+        let mut client = RECT::default();
+        unsafe { GetClientRect(hwnd, &mut client).unwrap() };
+        let viewport = handle
+            .update(cx, |_, window, _| {
+                let size = window.viewport_size();
+                let scale = window.scale_factor();
+                (
+                    (f32::from(size.width) * scale).round() as i32,
+                    (f32::from(size.height) * scale).round() as i32,
+                )
+            })
+            .unwrap();
+        (viewport, (client.right, client.bottom))
+    }
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    // Keep the native message loop on its own thread so the test can time out.
+    std::thread::spawn(move || {
+        gpui::Application::new()
+            .with_assets(super::assets::Assets)
+            .run(move |cx| {
+                gpui_component::init(cx);
+                super::setup_theme(cx);
+                assert!(ensure_window(cx));
+                cx.spawn(async move |cx| {
+                    let (handle, hwnd) = TIP.with(|t| {
+                        let t = t.borrow();
+                        let tip = t.as_ref().unwrap();
+                        (tip.handle, HWND(tip.hwnd as *mut _))
+                    });
+                    // A native move while hidden syncs GPUI with the parked 200x60 window.
+                    unsafe {
+                        SetWindowPos(
+                            hwnd,
+                            None,
+                            -1999,
+                            -2000,
+                            0,
+                            0,
+                            SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOSIZE,
+                        )
+                        .unwrap();
+                    }
+                    let first = measure(
+                        cx,
+                        handle,
+                        hwnd,
+                        vec!["Traffic used today: 123.45 MB".into(); 16],
+                    );
+                    // Equal character counts can have different widths during a live refresh.
+                    let narrow = measure(cx, handle, hwnd, vec!["iiiiiiiiiiiiiiii".into()]);
+                    let wide = measure(cx, handle, hwnd, vec!["WWWWWWWWWWWWWWWW".into()]);
+                    cx.update(|cx| {
+                        destroy(cx);
+                        cx.quit();
+                    })
+                    .unwrap();
+                    tx.send([first, narrow, wide]).unwrap();
+                })
+                .detach();
+            });
+    });
+    let results = rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+    for (viewport, client) in results {
+        assert_eq!(viewport, client);
+    }
+    let [(_, first), (_, narrow), (_, wide)] = results;
+    assert!(first.1 > 60 && first.1 > narrow.1);
+    assert!(wide.0 > narrow.0);
 }

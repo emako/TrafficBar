@@ -261,7 +261,6 @@ pub struct Font {
     format: IDWriteTextFormat,
     underline: bool,
     strike: bool,
-    pub size_px: f32,
 }
 
 impl Font {
@@ -296,36 +295,7 @@ impl Font {
             format,
             underline: info.underline,
             strike: info.strike_out,
-            size_px,
         })
-    }
-
-    /// Plain font with a size in pixels, used to size the GPUI tooltip window.
-    pub fn from_px(dev: &Devices, name: &str, size_px: f32) -> Result<Self> {
-        let info = FontInfo {
-            name: name.to_string(),
-            size: 1,
-            bold: false,
-            italic: false,
-            underline: false,
-            strike_out: false,
-        };
-        let mut f = Font::new(dev, &info, 72)?;
-        let n = wide(if name.is_empty() { "Segoe UI" } else { name });
-        let locale = wide("");
-        f.format = unsafe {
-            dev.dwrite.CreateTextFormat(
-                PCWSTR(n.as_ptr()),
-                None,
-                DWRITE_FONT_WEIGHT(400),
-                DWRITE_FONT_STYLE_NORMAL,
-                DWRITE_FONT_STRETCH_NORMAL,
-                size_px,
-                PCWSTR(locale.as_ptr()),
-            )?
-        };
-        f.size_px = size_px;
-        Ok(f)
     }
 
     fn layout(
